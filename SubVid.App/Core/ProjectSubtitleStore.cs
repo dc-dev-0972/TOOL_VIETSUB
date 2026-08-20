@@ -39,7 +39,8 @@ internal sealed class ProjectSubtitleStore
         await using (var command = connection.CreateCommand())
         {
             command.CommandText = """
-                SELECT track_id, language_code, source
+                SELECT track_id, language_code, source, display_name, revision,
+                       created_at_utc, updated_at_utc
                 FROM subtitle_tracks
                 ORDER BY track_index;
                 """;
@@ -51,6 +52,10 @@ internal sealed class ProjectSubtitleStore
                     TrackId = Guid.Parse(reader.GetString(0)),
                     LanguageCode = reader.GetString(1),
                     Source = reader.GetString(2),
+                    DisplayName = reader.GetString(3),
+                    Revision = Math.Max(1, reader.GetInt32(4)),
+                    CreatedAtUtc = GetNullableDateTime(reader, 5) ?? DateTime.UtcNow,
+                    UpdatedAtUtc = GetNullableDateTime(reader, 6) ?? DateTime.UtcNow,
                 });
             }
         }
@@ -202,7 +207,11 @@ internal sealed class ProjectSubtitleStore
                 track_id TEXT NOT NULL PRIMARY KEY,
                 track_index INTEGER NOT NULL,
                 language_code TEXT NOT NULL,
-                source TEXT NOT NULL
+                source TEXT NOT NULL,
+                display_name TEXT NOT NULL DEFAULT '',
+                revision INTEGER NOT NULL DEFAULT 1,
+                created_at_utc TEXT NULL,
+                updated_at_utc TEXT NULL
             );
 
             CREATE TABLE IF NOT EXISTS subtitle_cues (
@@ -241,6 +250,10 @@ internal sealed class ProjectSubtitleStore
                 ON subtitle_cues(track_id, translation_quality_status);
             """;
         await command.ExecuteNonQueryAsync(cancellationToken);
+        await EnsureColumnAsync(connection, "subtitle_tracks", "display_name", "TEXT NOT NULL DEFAULT ''", cancellationToken);
+        await EnsureColumnAsync(connection, "subtitle_tracks", "revision", "INTEGER NOT NULL DEFAULT 1", cancellationToken);
+        await EnsureColumnAsync(connection, "subtitle_tracks", "created_at_utc", "TEXT NULL", cancellationToken);
+        await EnsureColumnAsync(connection, "subtitle_tracks", "updated_at_utc", "TEXT NULL", cancellationToken);
     }
 
     private static async Task UpsertTrackAsync(
@@ -253,18 +266,54 @@ internal sealed class ProjectSubtitleStore
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
-            INSERT INTO subtitle_tracks(track_id, track_index, language_code, source)
-            VALUES ($trackId, $trackIndex, $languageCode, $source)
+            INSERT INTO subtitle_tracks(
+                track_id, track_index, language_code, source, display_name,
+                revision, created_at_utc, updated_at_utc)
+            VALUES (
+                $trackId, $trackIndex, $languageCode, $source, $displayName,
+                $revision, $createdAtUtc, $updatedAtUtc)
             ON CONFLICT(track_id) DO UPDATE SET
                 track_index = excluded.track_index,
                 language_code = excluded.language_code,
-                source = excluded.source;
+                source = excluded.source,
+                display_name = excluded.display_name,
+                revision = excluded.revision,
+                created_at_utc = excluded.created_at_utc,
+                updated_at_utc = excluded.updated_at_utc;
             """;
         command.Parameters.AddWithValue("$trackId", track.TrackId.ToString("D"));
         command.Parameters.AddWithValue("$trackIndex", trackIndex);
         command.Parameters.AddWithValue("$languageCode", track.LanguageCode ?? string.Empty);
         command.Parameters.AddWithValue("$source", track.Source ?? string.Empty);
+        command.Parameters.AddWithValue("$displayName", track.DisplayName ?? string.Empty);
+        command.Parameters.AddWithValue("$revision", Math.Max(1, track.Revision));
+        command.Parameters.AddWithValue("$createdAtUtc", track.CreatedAtUtc.ToUniversalTime().ToString("O"));
+        command.Parameters.AddWithValue("$updatedAtUtc", track.UpdatedAtUtc.ToUniversalTime().ToString("O"));
         await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static async Task EnsureColumnAsync(
+        SqliteConnection connection,
+        string table,
+        string column,
+        string definition,
+        CancellationToken cancellationToken)
+    {
+        await using var inspect = connection.CreateCommand();
+        inspect.CommandText = $"PRAGMA table_info({table});";
+        await using var reader = await inspect.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+        }
+
+        await reader.DisposeAsync();
+        await using var alter = connection.CreateCommand();
+        alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {definition};";
+        await alter.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private static async Task UpsertCueAsync(
@@ -357,6 +406,21 @@ internal sealed class ProjectSubtitleStore
     private static string? GetNullableString(SqliteDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
 
+    private static DateTime? GetNullableDateTime(SqliteDataReader reader, int ordinal)
+    {
+        if (reader.IsDBNull(ordinal)
+            || !DateTime.TryParse(
+                reader.GetString(ordinal),
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.RoundtripKind,
+                out var value))
+        {
+            return null;
+        }
+
+        return value.ToUniversalTime();
+    }
+
     private static T? DeserializeOrDefault<T>(string value)
     {
         try
@@ -369,7 +433,14 @@ internal sealed class ProjectSubtitleStore
         }
     }
 
-    private sealed record TrackSnapshot(int Index, string LanguageCode, string Source);
+    private sealed record TrackSnapshot(
+        int Index,
+        string LanguageCode,
+        string Source,
+        string DisplayName,
+        int Revision,
+        DateTime CreatedAtUtc,
+        DateTime UpdatedAtUtc);
 
     private sealed record CueSnapshot(
         Guid TrackId,
@@ -428,7 +499,11 @@ internal sealed class ProjectSubtitleStore
                 trackSnapshots[track.TrackId] = new TrackSnapshot(
                     trackIndex,
                     track.LanguageCode ?? string.Empty,
-                    track.Source ?? string.Empty);
+                    track.Source ?? string.Empty,
+                    track.DisplayName ?? string.Empty,
+                    Math.Max(1, track.Revision),
+                    track.CreatedAtUtc,
+                    track.UpdatedAtUtc);
                 for (var cueIndex = 0; cueIndex < track.Cues.Count; cueIndex++)
                 {
                     var cue = track.Cues[cueIndex];

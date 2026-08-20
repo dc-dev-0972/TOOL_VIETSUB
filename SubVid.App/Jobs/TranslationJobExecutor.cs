@@ -58,11 +58,21 @@ public sealed class TranslationJobExecutor : ILocalJobExecutor
             jobAwareProvider.BindJob(job);
         }
 
-        var track = _project.SubtitleTracks.LastOrDefault(item => item.Cues.Count > 0)
-            ?? throw new LocalJobException(
-                "SUBTITLE_TRACK_MISSING",
-                "Chưa có transcript để dịch.",
+        SubtitleDocument track;
+        try
+        {
+            track = SubtitleTrackResolver.ResolveJobTrack(
+                _project,
+                job,
+                "Chưa có transcript để dịch.");
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new LocalJobException(
+                "SUBTITLE_TRACK_CHANGED",
+                exception.Message,
                 retryable: false);
+        }
         var sourceLanguage = ResolveSourceLanguage(job);
         var targetLanguage = job.Parameters.GetValueOrDefault("targetLanguage")
             ?? _project.TargetLanguageCode;
@@ -217,6 +227,7 @@ public sealed class TranslationJobExecutor : ILocalJobExecutor
 
     private TranslationSceneRequest BuildRequest(
         PlannedTranslationScene scene,
+        SubtitleDocument track,
         string sourceLanguage,
         string targetLanguage,
         TranslationPass pass)
@@ -238,9 +249,7 @@ public sealed class TranslationJobExecutor : ILocalJobExecutor
             .OrderByDescending(entry => entry.UpdatedAtUtc)
             .Take(500)
             .ToArray();
-        var latestCues = _project.SubtitleTracks
-            .SelectMany(track => track.Cues)
-            .ToDictionary(cue => cue.CueId);
+        var latestCues = track.Cues.ToDictionary(cue => cue.CueId);
         var sceneCues = scene.Cues.Select(input => latestCues.TryGetValue(input.CueId, out var latest)
             ? input with
             {
@@ -260,8 +269,7 @@ public sealed class TranslationJobExecutor : ILocalJobExecutor
             memory,
             sceneCues,
             pass,
-            TranslationScenePlanner.BuildChapterContext(scene, _project.SubtitleTracks
-                .SelectMany(track => track.Cues)
+            TranslationScenePlanner.BuildChapterContext(scene, track.Cues
                 .OrderBy(cue => cue.StartMilliseconds)
                 .ToArray()));
     }
@@ -276,7 +284,7 @@ public sealed class TranslationJobExecutor : ILocalJobExecutor
         bool bypassExistingCache,
         CancellationToken cancellationToken)
     {
-        var request = BuildRequest(scene, sourceLanguage, targetLanguage, TranslationPass.Translate);
+        var request = BuildRequest(scene, track, sourceLanguage, targetLanguage, TranslationPass.Translate);
         var cacheKey = cache.BuildKey(request, _provider.ProviderId, _provider.ModelId, reviewEnabled);
         var result = bypassExistingCache
             ? null
@@ -469,10 +477,11 @@ public sealed class TranslationJobExecutor : ILocalJobExecutor
             if (changed)
             {
                 entry.Cue.VoiceTiming = null;
-                VoiceTimelinePreviewState.MarkStale(_project);
+                VoiceTimelinePreviewState.MarkStale(_project, track.TrackId);
                 _project.AudioTracks.RemoveAll(item =>
-                    (item.Role == "VOICE_CUE" && item.CueId == entry.Cue.CueId)
-                    || (item.Role == "VOICE_PHRASE" && item.CueIds.Contains(entry.Cue.CueId)));
+                    item.SourceSubtitleTrackId == track.TrackId
+                    && ((item.Role == "VOICE_CUE" && item.CueId == entry.Cue.CueId)
+                        || (item.Role == "VOICE_PHRASE" && item.CueIds.Contains(entry.Cue.CueId))));
             }
         }
 

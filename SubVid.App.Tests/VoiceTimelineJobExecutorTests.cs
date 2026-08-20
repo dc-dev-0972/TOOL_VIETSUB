@@ -104,8 +104,12 @@ public sealed class VoiceTimelineJobExecutorTests : IDisposable
             @"C:\Users\Admin\AppData\Local\TOOL_VIETSUB\Tools\ffmpeg\ffmpeg.exe",
             effectiveArguments);
         Assert.True(commandLength < FfmpegProgressRunner.SafeWindowsCommandLineLimit, commandLength.ToString());
-        Assert.True(File.Exists(paths.GetProjectPath(project.ProjectId, "voice", "voice-timeline.wav")));
         var timeline = Assert.Single(project.AudioTracks, item => item.Role == "VOICE_TIMELINE");
+        Assert.NotNull(timeline.WorkspaceRelativePath);
+        Assert.StartsWith("voice-timeline-", timeline.FileName, StringComparison.Ordinal);
+        Assert.True(File.Exists(paths.GetProjectPath(
+            project.ProjectId,
+            timeline.WorkspaceRelativePath!)));
         Assert.True(timeline.SizeBytes > 0);
         Assert.False(File.Exists(paths.GetProjectPath(
             project.ProjectId,
@@ -194,7 +198,11 @@ public sealed class VoiceTimelineJobExecutorTests : IDisposable
             .ExecuteAsync(job, _ => ValueTask.CompletedTask, CancellationToken.None);
 
         Assert.Equal(2, runner.CallCount);
-        Assert.True(File.Exists(paths.GetProjectPath(project.ProjectId, "voice", "voice-timeline.wav")));
+        var timeline = Assert.Single(project.AudioTracks, item => item.Role == "VOICE_TIMELINE");
+        Assert.StartsWith("voice-timeline-", timeline.FileName, StringComparison.Ordinal);
+        Assert.True(File.Exists(paths.GetProjectPath(
+            project.ProjectId,
+            timeline.WorkspaceRelativePath!)));
         Assert.Empty(Directory.EnumerateFiles(
             paths.GetProjectPath(project.ProjectId, "temp"),
             $"voice-stem-{job.JobId:N}-*.wav"));
@@ -219,6 +227,98 @@ public sealed class VoiceTimelineJobExecutorTests : IDisposable
         Assert.Equal(0.3, metadata.DurationSeconds, 3);
         Assert.Equal(48_000, metadata.SampleRate);
         Assert.Equal(2, metadata.Channels);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenCurrentTimelineIsLocked_PublishesANewImmutableFile()
+    {
+        var paths = new AppPaths(_root);
+        var workspace = new ProjectWorkspaceService(paths);
+        var project = await workspace.CreateAsync(Guid.NewGuid(), "Locked voice timeline");
+        project.Settings.VoicePhraseSynthesisEnabled = false;
+        project.SourceVideo = new LocalMediaReference
+        {
+            FileName = "source.mp4",
+            Metadata = new MediaMetadata { DurationSeconds = 1 },
+        };
+        var cue = new SubtitleCue
+        {
+            StartMilliseconds = 0,
+            EndMilliseconds = 900,
+            TranslatedText = "Câu thử",
+        };
+        var track = new SubtitleDocument { LanguageCode = "vi", Cues = [cue] };
+        project.SubtitleTracks.Add(track);
+        project.ActiveSubtitleTrackId = track.TrackId;
+        var cueBytes = CreateWave(16_000, 100);
+        var cueRelativePath = Path.Combine("voice", $"cue-{cue.CueId:N}.wav");
+        await File.WriteAllBytesAsync(
+            paths.GetProjectPath(project.ProjectId, cueRelativePath),
+            cueBytes);
+        project.AudioTracks.Add(new LocalMediaReference
+        {
+            CueId = cue.CueId,
+            Role = "VOICE_CUE",
+            WorkspaceRelativePath = cueRelativePath,
+            SizeBytes = cueBytes.Length,
+            Sha256 = Convert.ToHexString(SHA256.HashData(cueBytes)).ToLowerInvariant(),
+            SourceSubtitleTrackId = track.TrackId,
+            SourceSubtitleTrackRevision = track.Revision,
+            ArtifactStatus = SubtitleArtifactStatuses.Ready,
+            Metadata = new MediaMetadata { DurationSeconds = 0.1, HasAudio = true },
+        });
+        var oldRelativePath = Path.Combine(
+            "voice",
+            track.TrackId.ToString("N"),
+            $"revision-{track.Revision}",
+            "voice-timeline.wav");
+        var oldPath = paths.GetProjectPath(project.ProjectId, oldRelativePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(oldPath)!);
+        var oldBytes = CreateWave(48_000, 1_000, channels: 2);
+        await File.WriteAllBytesAsync(oldPath, oldBytes);
+        project.AudioTracks.Add(new LocalMediaReference
+        {
+            Role = "VOICE_TIMELINE",
+            WorkspaceRelativePath = oldRelativePath,
+            FileName = Path.GetFileName(oldPath),
+            SizeBytes = oldBytes.Length,
+            Sha256 = Convert.ToHexString(SHA256.HashData(oldBytes)).ToLowerInvariant(),
+            SourceSubtitleTrackId = track.TrackId,
+            SourceSubtitleTrackRevision = track.Revision,
+            ArtifactStatus = SubtitleArtifactStatuses.Ready,
+            Metadata = new MediaMetadata { DurationSeconds = 1, HasAudio = true },
+        });
+        await workspace.SaveAsync(project);
+        var job = new LocalJob
+        {
+            JobType = "SYNTHESIZE_VOICE_LOCAL",
+            InputSubtitleTrackId = track.TrackId,
+            InputSubtitleTrackRevision = track.Revision,
+            Steps = [new LocalJobStep { Code = "SYNC_VOICE" }],
+        };
+
+        await using (var lockedPreview = new FileStream(
+            oldPath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read))
+        {
+            await new VoiceTimelineJobExecutor(
+                    paths,
+                    workspace,
+                    project,
+                    "ffmpeg-test.exe",
+                    new RecordingFfmpegRunner())
+                .ExecuteAsync(job, _ => ValueTask.CompletedTask, CancellationToken.None);
+        }
+
+        Assert.Equal(oldBytes, await File.ReadAllBytesAsync(oldPath));
+        var current = Assert.Single(project.AudioTracks, item => item.Role == "VOICE_TIMELINE");
+        Assert.NotEqual(oldRelativePath, current.WorkspaceRelativePath);
+        Assert.StartsWith("voice-timeline-", current.FileName, StringComparison.Ordinal);
+        Assert.True(File.Exists(paths.GetProjectPath(
+            project.ProjectId,
+            current.WorkspaceRelativePath!)));
     }
 
     [Fact]
@@ -255,7 +355,8 @@ public sealed class VoiceTimelineJobExecutorTests : IDisposable
             EndMilliseconds = 1_000,
             TranslatedText = "Đây là một câu quá dài",
         };
-        project.SubtitleTracks.Add(new SubtitleDocument { LanguageCode = "vi", Cues = [cue] });
+        var track = new SubtitleDocument { LanguageCode = "vi", Cues = [cue] };
+        project.SubtitleTracks.Add(track);
         var waveBytes = CreateWave(sampleRate: 16_000, durationMilliseconds: 1_300);
         var relativeCuePath = Path.Combine("voice", $"cue-{cue.CueId:N}.wav");
         var cuePath = paths.GetProjectPath(project.ProjectId, relativeCuePath);
@@ -293,7 +394,11 @@ public sealed class VoiceTimelineJobExecutorTests : IDisposable
         Assert.Equal(VoiceTimingStatuses.ReviewRequired, cue.VoiceTiming?.Status);
         Assert.Equal(VoiceTimelineFitPolicy.DefaultMaximumAutomaticTempo, cue.VoiceTiming?.AppliedTempo);
         Assert.Contains("atempo=1.2", runner.FilterScriptContents, StringComparison.Ordinal);
-        Assert.NotEqual(previousTimeline.Length, (await File.ReadAllBytesAsync(previousTimelinePath)).Length);
+        Assert.Equal(previousTimeline, await File.ReadAllBytesAsync(previousTimelinePath));
+        var currentTimeline = Assert.Single(project.AudioTracks, item => item.Role == "VOICE_TIMELINE");
+        Assert.Equal(track.TrackId, currentTimeline.SourceSubtitleTrackId);
+        Assert.Equal(track.Revision, currentTimeline.SourceSubtitleTrackRevision);
+        Assert.True(File.Exists(paths.GetProjectPath(project.ProjectId, currentTimeline.WorkspaceRelativePath!)));
         Assert.Equal(1, job.VoiceMetrics?.TimingWarningCues);
         Assert.Single(project.AudioTracks, item => item.Role == "VOICE_TIMELINE");
         var reopened = await workspace.OpenAsync(project.ProjectId);

@@ -59,16 +59,15 @@ public static class LocalLanguageCodes
 
     public static string? ResolveProjectSource(ProjectManifest project)
     {
-        var configured = NormalizeSource(project.SourceLanguageCode);
-        if (configured is not null)
-        {
-            return configured;
-        }
-
-        return project.SubtitleTracks
-            .LastOrDefault(track => track.Cues.Count > 0) is { } track
+        var trackLanguage = SubtitleTrackResolver.EnsureActive(project) is { Cues.Count: > 0 } track
             ? NormalizeSource(track.LanguageCode)
             : null;
+        if (trackLanguage is "en" or "zh")
+        {
+            return trackLanguage;
+        }
+
+        return NormalizeSource(project.SourceLanguageCode);
     }
 }
 

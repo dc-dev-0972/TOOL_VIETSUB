@@ -27,6 +27,7 @@ import {
 } from 'lucide-react'
 import { formatClock } from '../lib/format'
 import { hasNativeHost, postToHost, subscribeToHost } from '../lib/host'
+import { buildOriginalAudioClips } from '../lib/timelineAudio'
 import { getTimelineFollowGeometry } from '../lib/timelineGeometry'
 import { selectVisibleTimelineItems } from '../lib/longFormVirtualization'
 import {
@@ -224,6 +225,7 @@ export function Timeline({
       if (phrase) {
         if (visitedPhrases.has(phrase.phraseId)) continue
         visitedPhrases.add(phrase.phraseId)
+        if (!phrase.hasAudio) continue
         const members = segments.filter((item) => item.voicePhrase?.phraseId === phrase.phraseId)
         clips.push({
           key: `phrase-${phrase.phraseId}`,
@@ -248,17 +250,10 @@ export function Timeline({
     }
     return clips
   }, [segments])
-  const originalAudioClips = useMemo(() => {
-    if (voiceClips.length > 0) return voiceClips
-    if (segments.length > 0) {
-      return segments.map((segment) => ({
-        key: `source-${segment.cueId}`,
-        start: segment.start,
-        end: segment.end,
-      }))
-    }
-    return video ? [{ key: 'source-audio', start: 0, end: duration }] : []
-  }, [duration, segments, video, voiceClips])
+  const originalAudioClips = useMemo(
+    () => buildOriginalAudioClips(duration, Boolean(video) && sourceAudioAvailable),
+    [duration, sourceAudioAvailable, video],
+  )
   const thumbnailSourceKey = video
     ? `${video.sha256 ?? video.fileName}:${video.playbackUrl ?? ''}`
     : ''

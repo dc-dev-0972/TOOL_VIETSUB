@@ -30,7 +30,8 @@ public sealed class QuotaProtectedJobService
         decimal estimatedMinutes,
         ILocalJobExecutor executor,
         CancellationToken cancellationToken,
-        IReadOnlyDictionary<string, string>? parameters = null)
+        IReadOnlyDictionary<string, string>? parameters = null,
+        SubtitleDocument? inputSubtitleTrack = null)
     {
         if (estimatedMinutes <= 0)
         {
@@ -59,6 +60,11 @@ public sealed class QuotaProtectedJobService
             job.QuotaReservationExpiresAtUtc = reservation.ExpiresAtUtc;
             job.QuotaEstimatedMinutes = estimatedMinutes;
             job.QuotaSettlementStatus = "HELD";
+            if (inputSubtitleTrack is not null)
+            {
+                job.InputSubtitleTrackId = inputSubtitleTrack.TrackId;
+                job.InputSubtitleTrackRevision = inputSubtitleTrack.Revision;
+            }
             if (parameters is not null)
             {
                 foreach (var (key, value) in parameters)
@@ -154,7 +160,10 @@ public sealed class QuotaProtectedJobService
             estimatedMinutes,
             executor,
             cancellationToken,
-            new Dictionary<string, string>(job.Parameters, StringComparer.OrdinalIgnoreCase));
+            new Dictionary<string, string>(job.Parameters, StringComparer.OrdinalIgnoreCase),
+            job.InputSubtitleTrackId is Guid trackId
+                ? project.SubtitleTracks.SingleOrDefault(track => track.TrackId == trackId)
+                : null);
     }
 
     public Task WaitForSettlementAsync(Guid jobId, CancellationToken cancellationToken = default) =>

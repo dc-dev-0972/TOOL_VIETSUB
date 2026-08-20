@@ -36,10 +36,25 @@ public sealed class VoiceTimelineJobExecutor : ILocalJobExecutor
     {
         var source = _project.SourceVideo
             ?? throw new LocalJobException("MEDIA_SOURCE_MISSING", "Dự án chưa có video nguồn.", retryable: false);
-        var track = _project.SubtitleTracks.LastOrDefault(item => item.Cues.Count > 0)
-            ?? throw new LocalJobException("SUBTITLE_TRACK_MISSING", "Chưa có timeline phụ đề.", retryable: false);
+        SubtitleDocument track;
+        try
+        {
+            track = SubtitleTrackResolver.ResolveJobTrack(
+                _project,
+                job,
+                "Chưa có timeline phụ đề.");
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new LocalJobException(
+                "SUBTITLE_TRACK_CHANGED",
+                exception.Message,
+                retryable: false);
+        }
         var voiceByCue = _project.AudioTracks
-            .Where(item => item.Role == "VOICE_CUE" && item.CueId.HasValue)
+            .Where(item => item.Role == "VOICE_CUE"
+                && item.CueId.HasValue
+                && SubtitleTrackResolver.ArtifactMatches(item, track))
             .GroupBy(item => item.CueId!.Value)
             .ToDictionary(group => group.Key, group => group.Last());
         var orderedCues = track.Cues
@@ -59,6 +74,7 @@ public sealed class VoiceTimelineJobExecutor : ILocalJobExecutor
                 ? _project.AudioTracks
                 : [])
             .Where(item => item.Role == "VOICE_PHRASE"
+                && SubtitleTrackResolver.ArtifactMatches(item, track)
                 && item.VoicePhraseId is { } phraseId
                 && currentPhrases.TryGetValue(phraseId, out var phrase)
                 && item.CueIds.SequenceEqual(phrase.Cues.Select(cue => cue.CueId))
@@ -260,8 +276,15 @@ public sealed class VoiceTimelineJobExecutor : ILocalJobExecutor
 
         var relativePartialPath = Path.Combine("temp", $"voice-timeline-{job.JobId:N}.partial.wav");
         var partialPath = _paths.GetProjectPath(_project.ProjectId, relativePartialPath);
-        var relativeOutput = Path.Combine("voice", "voice-timeline.wav");
+        var timelineMediaId = Guid.NewGuid();
+        var relativeOutput = Path.Combine(
+            "voice",
+            track.TrackId.ToString("N"),
+            $"revision-{track.Revision}",
+            $"voice-timeline-{timelineMediaId:N}.wav");
         var outputPath = _paths.GetProjectPath(_project.ProjectId, relativeOutput);
+        Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+        var partialValidated = false;
         try
         {
             await reportProgress(new JobProgressUpdate("SYNC_VOICE", 0, 0, "Đang khớp giọng Việt với timeline ở tốc độ an toàn."));
@@ -273,12 +296,20 @@ public sealed class VoiceTimelineJobExecutor : ILocalJobExecutor
                 reportProgress,
                 cancellationToken);
             _ = WaveFileMetadata.Read(partialPath);
-            File.Move(partialPath, outputPath, overwrite: true);
+            partialValidated = true;
+            await JobFileOperations.MoveWithRetryAsync(
+                partialPath,
+                outputPath,
+                overwrite: false,
+                cancellationToken);
             var file = new FileInfo(outputPath);
             var hash = await CalculateHashAsync(outputPath, cancellationToken);
-            _project.AudioTracks.RemoveAll(item => item.Role == "VOICE_TIMELINE");
+            _project.AudioTracks.RemoveAll(item =>
+                item.Role == "VOICE_TIMELINE"
+                && item.SourceSubtitleTrackId == track.TrackId);
             _project.AudioTracks.Add(new LocalMediaReference
             {
+                MediaId = timelineMediaId,
                 Role = "VOICE_TIMELINE",
                 ImportMode = "GENERATED",
                 WorkspaceRelativePath = relativeOutput,
@@ -286,6 +317,9 @@ public sealed class VoiceTimelineJobExecutor : ILocalJobExecutor
                 SizeBytes = file.Length,
                 Sha256 = hash,
                 IsStale = false,
+                SourceSubtitleTrackId = track.TrackId,
+                SourceSubtitleTrackRevision = track.Revision,
+                ArtifactStatus = SubtitleArtifactStatuses.Ready,
                 SourceLastWriteAtUtc = file.LastWriteTimeUtc,
                 Metadata = new MediaMetadata
                 {
@@ -303,7 +337,17 @@ public sealed class VoiceTimelineJobExecutor : ILocalJobExecutor
         }
         finally
         {
-            if (File.Exists(partialPath)) File.Delete(partialPath);
+            // Preserve a technically valid render if publishing failed so support
+            // can recover it. Invalid/incomplete files are always best-effort cleanup.
+            if (!partialValidated)
+            {
+                await JobFileOperations.TryDeleteAsync(
+                    partialPath,
+                    _paths,
+                    _project.ProjectId,
+                    job.JobId,
+                    "cleanup-invalid-voice-partial");
+            }
         }
     }
 
@@ -381,10 +425,12 @@ public sealed class VoiceTimelineJobExecutor : ILocalJobExecutor
                 }
                 finally
                 {
-                    if (File.Exists(filterScript))
-                    {
-                        File.Delete(filterScript);
-                    }
+                    await JobFileOperations.TryDeleteAsync(
+                        filterScript,
+                        _paths,
+                        _project.ProjectId,
+                        jobId,
+                        "cleanup-voice-filter-script");
                 }
             }
 
@@ -402,10 +448,12 @@ public sealed class VoiceTimelineJobExecutor : ILocalJobExecutor
             {
                 foreach (var stemPath in stemPaths)
                 {
-                    if (File.Exists(stemPath))
-                    {
-                        File.Delete(stemPath);
-                    }
+                    await JobFileOperations.TryDeleteAsync(
+                        stemPath,
+                        _paths,
+                        _project.ProjectId,
+                        jobId,
+                        "cleanup-voice-stem");
                 }
             }
         }

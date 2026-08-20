@@ -30,8 +30,21 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
         Func<JobProgressUpdate, ValueTask> reportProgress,
         CancellationToken cancellationToken)
     {
-        var track = _project.SubtitleTracks.LastOrDefault(item => item.Cues.Count > 0)
-            ?? throw new LocalJobException("SUBTITLE_TRACK_MISSING", "Chưa có phụ đề để tạo giọng.", retryable: false);
+        SubtitleDocument track;
+        try
+        {
+            track = SubtitleTrackResolver.ResolveJobTrack(
+                _project,
+                job,
+                "Chưa có phụ đề để tạo giọng.");
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new LocalJobException(
+                "SUBTITLE_TRACK_CHANGED",
+                exception.Message,
+                retryable: false);
+        }
         var invalidTranslations = track.Cues
             .Where(cue => !string.IsNullOrWhiteSpace(cue.TranslatedText)
                 && (string.Equals(cue.TranslationQualityStatus, "INVALID", StringComparison.OrdinalIgnoreCase)
@@ -87,7 +100,8 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
                 ? _project.AudioTracks.LastOrDefault(item =>
                     item.Role == "VOICE_PHRASE"
                     && string.Equals(item.VoicePhraseId, phrase.PhraseId, StringComparison.Ordinal)
-                    && item.ContentFingerprint == phraseUnit.Fingerprint)
+                    && item.ContentFingerprint == phraseUnit.Fingerprint
+                    && SubtitleTrackResolver.ArtifactMatches(item, track))
                 : null;
             if (shouldSynthesizePhrase)
             {
@@ -97,6 +111,7 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
                 {
                     var removedCueTracks = _project.AudioTracks.RemoveAll(item =>
                         item.Role == "VOICE_CUE"
+                        && item.SourceSubtitleTrackId == track.TrackId
                         && item.CueId is Guid cueId
                         && phrase.Cues.Any(cue => cue.CueId == cueId));
                     cacheMetadataChanged |= removedCueTracks > 0;
@@ -123,7 +138,8 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
                 var cachedCue = _project.AudioTracks.LastOrDefault(item =>
                     item.Role == "VOICE_CUE"
                     && item.CueId == cue.CueId
-                    && item.ContentFingerprint == cueUnit.Fingerprint);
+                    && item.ContentFingerprint == cueUnit.Fingerprint
+                    && SubtitleTrackResolver.ArtifactMatches(item, track));
                 if (!forcePhraseRegeneration
                     && cachedCue is not null
                     && await IsCachedMediaValidAsync(cachedCue, cancellationToken))
@@ -226,9 +242,10 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
             cancellationToken.ThrowIfCancellationRequested();
             var unit = unitsByRequestId[request.CueId];
             var relativeOutput = unit.IsPhrase
-                ? Path.Combine("voice", $"phrase-{unit.PhraseId}.wav")
-                : Path.Combine("voice", $"cue-{unit.Cues[0].CueId:N}.wav");
+                ? Path.Combine("voice", track.TrackId.ToString("N"), $"revision-{track.Revision}", $"phrase-{unit.PhraseId}.wav")
+                : Path.Combine("voice", track.TrackId.ToString("N"), $"revision-{track.Revision}", $"cue-{unit.Cues[0].CueId:N}.wav");
             var outputPath = _paths.GetProjectPath(_project.ProjectId, relativeOutput);
+            Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
             File.Move(request.OutputPath, outputPath, overwrite: true);
             var file = new FileInfo(outputPath);
             var wave = WaveFileMetadata.Read(outputPath);
@@ -236,16 +253,19 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
             if (unit.IsPhrase)
             {
                 _project.AudioTracks.RemoveAll(item =>
-                    (item.Role == "VOICE_PHRASE"
+                    item.SourceSubtitleTrackId == track.TrackId
+                    && ((item.Role == "VOICE_PHRASE"
                         && string.Equals(item.VoicePhraseId, unit.PhraseId, StringComparison.Ordinal))
                     || (item.Role == "VOICE_CUE"
                         && item.CueId is Guid cueId
-                        && unit.Cues.Any(cue => cue.CueId == cueId)));
+                        && unit.Cues.Any(cue => cue.CueId == cueId))));
             }
             else
             {
                 _project.AudioTracks.RemoveAll(item =>
-                    item.Role == "VOICE_CUE" && item.CueId == unit.Cues[0].CueId);
+                    item.Role == "VOICE_CUE"
+                    && item.SourceSubtitleTrackId == track.TrackId
+                    && item.CueId == unit.Cues[0].CueId);
             }
 
             _project.AudioTracks.Add(new LocalMediaReference
@@ -260,6 +280,10 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
                 SizeBytes = file.Length,
                 Sha256 = sha,
                 ContentFingerprint = unit.Fingerprint,
+                SourceSubtitleTrackId = track.TrackId,
+                SourceSubtitleTrackRevision = track.Revision,
+                ArtifactStatus = SubtitleArtifactStatuses.Ready,
+                IsStale = false,
                 SourceLastWriteAtUtc = file.LastWriteTimeUtc,
                 Metadata = new MediaMetadata
                 {

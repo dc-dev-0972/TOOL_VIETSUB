@@ -279,6 +279,22 @@ const demoProject: ProjectInfo = {
   video: demoVideo,
   voicePlaybackUrl: null,
   voicePlaybackStale: false,
+  activeSubtitleTrackId: '49771b22-c611-401e-a50c-c15594d7f25f',
+  subtitleTracks: [{
+    trackId: '49771b22-c611-401e-a50c-c15594d7f25f',
+    displayName: 'Giọng nói · Whisper',
+    source: 'WHISPER_LOCAL',
+    languageCode: 'zh',
+    revision: 1,
+    cueCount: demoSegments.length,
+    translatedCount: demoSegments.filter((segment) => segment.translated.trim()).length,
+    invalidTranslationCount: 0,
+    voicedCueCount: 0,
+    hasVoiceTimeline: false,
+    voiceTimelineStale: false,
+    latestTranslationJobStatus: null,
+    isActive: true,
+  }],
   subtitles: demoSegments,
   jobs: [],
 }
@@ -1917,10 +1933,24 @@ function App() {
               postToHost('job:audio:prepare')
             }}
             onTranscribe={() => {
+              const activeTrack = currentProject?.subtitleTracks.find((track) => track.isActive)
+              if (activeTrack
+                && activeTrack.source !== 'WHISPER_LOCAL'
+                && (activeTrack.translatedCount > 0 || activeTrack.voicedCueCount > 0)
+                && !window.confirm(
+                  `Chuyển sang nhận dạng giọng nói bằng Whisper?\n\nBản dịch và giọng của “${activeTrack.displayName}” vẫn được giữ lại và có thể chọn lại sau.`,
+                )) return
               setJobBusy(true)
               postToHost('job:transcribe')
             }}
             onOcr={() => {
+              const activeTrack = currentProject?.subtitleTracks.find((track) => track.isActive)
+              if (activeTrack
+                && activeTrack.source !== 'PADDLE_OCR_LOCAL'
+                && (activeTrack.translatedCount > 0 || activeTrack.voicedCueCount > 0)
+                && !window.confirm(
+                  `Chuyển sang nhận dạng phụ đề cứng bằng OCR?\n\nBản dịch và giọng của “${activeTrack.displayName}” vẫn được giữ lại và có thể chọn lại sau. OCR chỉ tạo transcript mới, chưa dịch sang tiếng Việt.`,
+                )) return
               setJobBusy(true)
               postToHost('job:ocr')
             }}
@@ -2001,6 +2031,8 @@ function App() {
           <SubtitlePanel
             key={currentProject?.projectId ?? 'empty-project'}
             segments={segments}
+            tracks={currentProject?.subtitleTracks ?? []}
+            activeTrackId={currentProject?.activeSubtitleTrackId ?? null}
             selectedId={selectedSegmentId}
             onSelect={(id) => {
               setSelectedSegmentId(id)
@@ -2028,6 +2060,17 @@ function App() {
             }}
             onSynthesizeVoice={() => {
               openVoiceSelection()
+            }}
+            onActivateTrack={(trackId) => {
+              const target = currentProject?.subtitleTracks.find((track) => track.trackId === trackId)
+              const current = currentProject?.subtitleTracks.find((track) => track.isActive)
+              if (!target || target.trackId === current?.trackId) return
+              const confirmed = window.confirm(
+                `Chuyển sang “${target.displayName}”?\n\nBản dịch và giọng của “${current?.displayName ?? 'nguồn hiện tại'}” vẫn được giữ lại, nhưng chỉ dữ liệu thuộc nguồn mới được hiển thị và dùng để xuất video.`,
+              )
+              if (!confirmed) return
+              setSubtitleBusy(true)
+              postToHost('subtitle-track:activate', { trackId })
             }}
             onUpdateSegment={updateSubtitleSegment}
             voices={currentProject?.settings.voice.voices ?? []}

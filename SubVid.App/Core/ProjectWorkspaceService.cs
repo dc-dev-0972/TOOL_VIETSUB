@@ -13,6 +13,13 @@ public sealed class ProjectWorkspaceService
     private readonly AppPaths _paths;
     private readonly ProjectSubtitleStore _subtitleStore;
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _projectLocks = new();
+    private static readonly TimeSpan[] ManifestPublishRetryDelays =
+    [
+        TimeSpan.FromMilliseconds(50),
+        TimeSpan.FromMilliseconds(100),
+        TimeSpan.FromMilliseconds(200),
+        TimeSpan.FromMilliseconds(400),
+    ];
 
     public ProjectWorkspaceService(AppPaths paths)
     {
@@ -141,7 +148,20 @@ public sealed class ProjectWorkspaceService
                 continue;
             }
 
-            var manifest = await LoadBestManifestAsync(projectId, cancellationToken, loadSubtitles: false);
+            var projectLock = _projectLocks.GetOrAdd(projectId, _ => new SemaphoreSlim(1, 1));
+            await projectLock.WaitAsync(cancellationToken);
+            ProjectManifest? manifest;
+            try
+            {
+                manifest = await LoadBestManifestAsync(
+                    projectId,
+                    cancellationToken,
+                    loadSubtitles: false);
+            }
+            finally
+            {
+                projectLock.Release();
+            }
             if (manifest is null || manifest.OwnerUserId != ownerUserId)
             {
                 continue;
@@ -200,7 +220,7 @@ public sealed class ProjectWorkspaceService
                     candidate,
                     FileMode.Open,
                     FileAccess.Read,
-                    FileShare.Read,
+                    FileShare.Read | FileShare.Delete,
                     64 * 1024,
                     FileOptions.Asynchronous | FileOptions.SequentialScan))
                 {
@@ -230,7 +250,11 @@ public sealed class ProjectWorkspaceService
 
                 return manifest;
             }
-            catch (Exception exception) when (exception is JsonException or IOException or InvalidDataException)
+            catch (Exception exception) when (
+                exception is JsonException
+                    or IOException
+                    or UnauthorizedAccessException
+                    or InvalidDataException)
             {
                 // Try the next atomic-save candidate.
             }
@@ -249,6 +273,7 @@ public sealed class ProjectWorkspaceService
         var manifestPath = _paths.GetProjectPath(manifest.ProjectId, ManifestFileName);
         var temporaryPath = manifestPath + ".tmp";
         var backupPath = manifestPath + ".bak";
+        var temporaryManifestComplete = false;
         try
         {
             await using (var stream = new FileStream(
@@ -263,34 +288,73 @@ public sealed class ProjectWorkspaceService
                 await stream.FlushAsync(cancellationToken);
                 stream.Flush(flushToDisk: true);
             }
+            temporaryManifestComplete = true;
 
-            if (File.Exists(manifestPath))
-            {
-                try
-                {
-                    File.Replace(temporaryPath, manifestPath, backupPath, ignoreMetadataErrors: true);
-                }
-                catch (IOException)
-                {
-                    File.Copy(manifestPath, backupPath, overwrite: true);
-                    File.Move(temporaryPath, manifestPath, overwrite: true);
-                }
-                catch (PlatformNotSupportedException)
-                {
-                    File.Copy(manifestPath, backupPath, overwrite: true);
-                    File.Move(temporaryPath, manifestPath, overwrite: true);
-                }
-            }
-            else
-            {
-                File.Move(temporaryPath, manifestPath);
-            }
+            await PublishManifestWithRetryAsync(
+                temporaryPath,
+                manifestPath,
+                backupPath,
+                cancellationToken);
+            temporaryManifestComplete = false;
         }
         finally
         {
-            if (File.Exists(temporaryPath))
+            // A complete temporary manifest is intentionally retained if atomic
+            // publication fails; LoadBestManifestAsync can recover it next time.
+            if (!temporaryManifestComplete && File.Exists(temporaryPath))
             {
-                File.Delete(temporaryPath);
+                try
+                {
+                    File.Delete(temporaryPath);
+                }
+                catch (Exception exception) when (
+                    exception is IOException or UnauthorizedAccessException)
+                {
+                    // Cleanup must not replace a successful save or its root error.
+                }
+            }
+        }
+    }
+
+    private static async Task PublishManifestWithRetryAsync(
+        string temporaryPath,
+        string manifestPath,
+        string backupPath,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                if (File.Exists(manifestPath))
+                {
+                    try
+                    {
+                        File.Replace(temporaryPath, manifestPath, backupPath, ignoreMetadataErrors: true);
+                    }
+                    catch (IOException)
+                    {
+                        File.Copy(manifestPath, backupPath, overwrite: true);
+                        File.Move(temporaryPath, manifestPath, overwrite: true);
+                    }
+                    catch (PlatformNotSupportedException)
+                    {
+                        File.Copy(manifestPath, backupPath, overwrite: true);
+                        File.Move(temporaryPath, manifestPath, overwrite: true);
+                    }
+                }
+                else
+                {
+                    File.Move(temporaryPath, manifestPath);
+                }
+
+                return;
+            }
+            catch (Exception exception) when (
+                (exception is IOException or UnauthorizedAccessException)
+                && attempt < ManifestPublishRetryDelays.Length)
+            {
+                await Task.Delay(ManifestPublishRetryDelays[attempt], cancellationToken);
             }
         }
     }
@@ -324,7 +388,7 @@ public sealed class ProjectWorkspaceService
 
     private static void ValidateManifest(ProjectManifest manifest)
     {
-        if (manifest.SchemaVersion != 1
+        if (manifest.SchemaVersion is < 1 or > 2
             || manifest.ProjectId == Guid.Empty
             || manifest.OwnerUserId == Guid.Empty)
         {
@@ -332,6 +396,7 @@ public sealed class ProjectWorkspaceService
         }
 
         _ = NormalizeName(manifest.Name);
+        manifest.SchemaVersion = 2;
         manifest.Settings ??= new ProjectSettings();
         manifest.Settings.VoiceSpeed = Math.Clamp(manifest.Settings.VoiceSpeed, -3, 3);
         manifest.Settings.VoiceTimelinePreferredTempo = double.IsFinite(
@@ -402,6 +467,7 @@ public sealed class ProjectWorkspaceService
         {
             media.CueIds ??= [];
         }
+        SubtitleTrackResolver.Normalize(manifest);
         manifest.VoicePhraseBoundaries ??= [];
         var adjacentCuePairs = manifest.SubtitleTracks
             .SelectMany(track => track.Cues

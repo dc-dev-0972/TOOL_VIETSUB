@@ -331,6 +331,31 @@ public sealed class ProjectWorkspaceServiceTests : IDisposable
             paths.GetProjectPath(Guid.NewGuid(), "..", "..", "secret.txt"));
     }
 
+    [Fact]
+    public async Task SaveAndList_ConcurrentAccess_DoesNotRaceAtomicManifestPublish()
+    {
+        var paths = new AppPaths(_root);
+        var service = new ProjectWorkspaceService(paths);
+        var ownerId = Guid.NewGuid();
+        var project = await service.CreateAsync(ownerId, "Concurrent manifest");
+
+        var operations = Enumerable.Range(0, 60)
+            .Select(index => index % 2 == 0
+                ? service.SaveAsync(project)
+                : ListAndVerifyAsync())
+            .ToArray();
+        await Task.WhenAll(operations);
+
+        var reopened = await new ProjectWorkspaceService(paths).OpenAsync(project.ProjectId);
+        Assert.Equal(project.ProjectId, reopened.ProjectId);
+
+        async Task ListAndVerifyAsync()
+        {
+            var projects = await service.ListAsync(ownerId);
+            Assert.Contains(projects, item => item.ProjectId == project.ProjectId);
+        }
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))

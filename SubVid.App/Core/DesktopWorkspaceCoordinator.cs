@@ -154,6 +154,7 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         var manifest = RequireProject();
+        var activeTrack = SubtitleTrackResolver.GetActive(manifest);
         var previousSourceLanguage = LocalLanguageCodes.ResolveProjectSource(manifest);
         var sourceSetting = LocalLanguageCodes.NormalizeSetting(sourceLanguageCode);
         var ocrSetting = LocalLanguageCodes.NormalizeSetting(ocrLanguageCode);
@@ -169,12 +170,10 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
                 ? "auto"
                 : LocalTranslatorFactory.GetModelId(sourceLanguage);
         }
-        if (sourceLanguage is not null)
+        if (sourceLanguage is not null && activeTrack is not null)
         {
-            foreach (var track in manifest.SubtitleTracks)
-            {
-                track.LanguageCode = sourceLanguage;
-            }
+            activeTrack.LanguageCode = sourceLanguage;
+            activeTrack.UpdatedAtUtc = DateTime.UtcNow;
         }
 
         var effectiveSourceLanguage = LocalLanguageCodes.ResolveProjectSource(manifest);
@@ -183,8 +182,7 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
             effectiveSourceLanguage,
             StringComparison.OrdinalIgnoreCase))
         {
-            var invalidatedCueIds = manifest.SubtitleTracks
-                .SelectMany(track => track.Cues)
+            var invalidatedCueIds = (activeTrack?.Cues ?? [])
                 .Where(cue => !cue.TranslationLocked && !string.IsNullOrWhiteSpace(cue.TranslatedText))
                 .Select(cue =>
                 {
@@ -200,13 +198,18 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
                     return cue.CueId;
                 })
                 .ToHashSet();
-            VoiceTimelinePreviewState.MarkStale(manifest);
-            manifest.AudioTracks.RemoveAll(track =>
-                (track.Role == "VOICE_CUE"
-                    && track.CueId is Guid cueId
+            if (activeTrack is not null)
+            {
+                VoiceTimelinePreviewState.MarkStale(manifest, activeTrack.TrackId);
+            }
+            manifest.AudioTracks.RemoveAll(item =>
+                activeTrack is not null
+                && item.SourceSubtitleTrackId == activeTrack.TrackId
+                && ((item.Role == "VOICE_CUE"
+                    && item.CueId is Guid cueId
                     && invalidatedCueIds.Contains(cueId))
-                || (track.Role == "VOICE_PHRASE"
-                    && track.CueIds.Any(invalidatedCueIds.Contains)));
+                || (item.Role == "VOICE_PHRASE"
+                    && item.CueIds.Any(invalidatedCueIds.Contains))));
         }
 
         await _session!.FlushAsync(cancellationToken);
@@ -520,8 +523,7 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         var manifest = RequireProject();
-        var cue = manifest.SubtitleTracks
-            .SelectMany(track => track.Cues)
+        var cue = SubtitleTrackResolver.GetActive(manifest)?.Cues
             .SingleOrDefault(item => item.CueId == cueId)
             ?? throw new InvalidOperationException("Không tìm thấy phân đoạn phụ đề.");
         var normalizedVoiceId = string.IsNullOrWhiteSpace(voiceId)
@@ -729,20 +731,29 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
             return;
         }
 
-        foreach (var cue in manifest.SubtitleTracks
+        var affectedTracks = manifest.SubtitleTracks
+            .Where(track => track.Cues.Any(cue => cueIds.Contains(cue.CueId)))
+            .ToArray();
+        foreach (var cue in affectedTracks
             .SelectMany(track => track.Cues)
             .Where(cue => cueIds.Contains(cue.CueId)))
         {
             cue.VoiceTiming = null;
         }
 
-        VoiceTimelinePreviewState.MarkStale(manifest);
+        foreach (var track in affectedTracks)
+        {
+            VoiceTimelinePreviewState.MarkStale(manifest, track.TrackId);
+        }
+        var affectedTrackIds = affectedTracks.Select(track => track.TrackId).ToHashSet();
         manifest.AudioTracks.RemoveAll(item =>
-            (item.Role == "VOICE_CUE"
+            item.SourceSubtitleTrackId is Guid trackId
+            && affectedTrackIds.Contains(trackId)
+            && ((item.Role == "VOICE_CUE"
                 && item.CueId is Guid cueId
                 && cueIds.Contains(cueId))
             || (item.Role == "VOICE_PHRASE"
-                && item.CueIds.Any(cueIds.Contains)));
+                && item.CueIds.Any(cueIds.Contains))));
     }
 
     public async Task<DesktopProjectState> ImportVideoAsync(
@@ -811,6 +822,25 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
         return Map(manifest);
     }
 
+    public async Task<DesktopProjectState> ActivateSubtitleTrackAsync(
+        Guid trackId,
+        CancellationToken cancellationToken)
+    {
+        var manifest = RequireProject();
+        if (manifest.Jobs.Any(job => job.Status is
+                LocalJobStatus.Pending or
+                LocalJobStatus.Running or
+                LocalJobStatus.Paused))
+        {
+            throw new InvalidOperationException(
+                "Hãy chờ công việc hiện tại hoàn tất hoặc hủy công việc trước khi đổi nguồn phụ đề.");
+        }
+
+        SubtitleTrackResolver.Activate(manifest, trackId);
+        await _session!.FlushAsync(cancellationToken);
+        return Map(manifest);
+    }
+
     public async Task<DesktopProjectState> UpdateVoicePhraseBoundaryAsync(
         Guid previousCueId,
         Guid nextCueId,
@@ -824,7 +854,7 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
             throw new InvalidOperationException("Chế độ nối/ngắt cụm thoại không hợp lệ.");
         }
 
-        var track = manifest.SubtitleTracks.LastOrDefault(item => item.Cues.Count > 0)
+        var track = SubtitleTrackResolver.GetActive(manifest)
             ?? throw new InvalidOperationException("Chưa có timeline phụ đề để chỉnh cụm thoại.");
         var orderedCues = track.Cues
             .OrderBy(cue => cue.StartMilliseconds)
@@ -910,9 +940,11 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
             cue.VoiceTiming = null;
         }
 
-        VoiceTimelinePreviewState.MarkStale(manifest);
+        VoiceTimelinePreviewState.MarkStale(manifest, track.TrackId);
         manifest.AudioTracks.RemoveAll(item =>
-            item.Role == "VOICE_PHRASE" && item.CueIds.Any(affectedCueIds.Contains));
+            item.Role == "VOICE_PHRASE"
+            && item.SourceSubtitleTrackId == track.TrackId
+            && item.CueIds.Any(affectedCueIds.Contains));
         await _session!.FlushAsync(cancellationToken);
         return Map(manifest);
     }
@@ -1010,6 +1042,16 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
             WhisperLocalSpeechRecognizer.ModelId,
             modelProgress,
             cancellationToken);
+        var existingTranscriptionTrack = manifest.SubtitleTracks.LastOrDefault(track =>
+            string.Equals(track.Source, "WHISPER_LOCAL", StringComparison.OrdinalIgnoreCase));
+        var transcriptionLanguage = LocalLanguageCodes.NormalizeSource(
+                existingTranscriptionTrack?.LanguageCode)
+            ?? LocalLanguageCodes.NormalizeSource(manifest.SourceLanguageCode);
+        var transcriptionTrack = SubtitleTrackResolver.GetOrCreateSourceTrack(
+            manifest,
+            "WHISPER_LOCAL",
+            transcriptionLanguage ?? "und");
+        SubtitleTrackResolver.Activate(manifest, transcriptionTrack.TrackId);
         _ = await _quotaJobs.StartAsync(
             manifest,
             "TRANSCRIBE_LOCAL",
@@ -1024,8 +1066,9 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
             cancellationToken,
             new Dictionary<string, string>
             {
-                ["sourceLanguage"] = LocalLanguageCodes.NormalizeSource(manifest.SourceLanguageCode) ?? "auto",
-            });
+                ["sourceLanguage"] = transcriptionLanguage ?? "auto",
+            },
+            transcriptionTrack);
         return Map(manifest);
     }
 
@@ -1053,6 +1096,11 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
         {
             manifest.SourceLanguageCode = ocrLanguage;
         }
+        var ocrTrack = SubtitleTrackResolver.GetOrCreateSourceTrack(
+            manifest,
+            "PADDLE_OCR_LOCAL",
+            ocrLanguage);
+        SubtitleTrackResolver.Activate(manifest, ocrTrack.TrackId);
         _ = await _quotaJobs.StartAsync(
             manifest,
             "OCR_LOCAL",
@@ -1064,7 +1112,8 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
             new Dictionary<string, string>
             {
                 ["ocrLanguage"] = ocrLanguage,
-            });
+            },
+            ocrTrack);
         return Map(manifest);
     }
 
@@ -1073,7 +1122,8 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
         string? translationRunMode = null)
     {
         var manifest = RequireProject();
-        if (!manifest.SubtitleTracks.Any(track => track.Cues.Count > 0))
+        var translationTrack = SubtitleTrackResolver.GetActive(manifest);
+        if (translationTrack is null || translationTrack.Cues.Count == 0)
         {
             throw new InvalidOperationException("Hãy nhận dạng hoặc nhập phụ đề trước khi dịch.");
         }
@@ -1125,7 +1175,8 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
                 ["modelId"] = modelId,
                 ["fallbackToLocal"] = manifest.Settings.TranslationFallbackToLocal.ToString(),
                 [TranslationRunModes.ParameterName] = runMode,
-            });
+            },
+            translationTrack);
         return Map(manifest);
     }
 
@@ -1171,8 +1222,10 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
             manifest = RequireProject();
         }
 
-        var invalidTranslationCount = manifest.SubtitleTracks
-            .SelectMany(track => track.Cues)
+        var voiceTrack = SubtitleTrackResolver.RequireActive(
+            manifest,
+            "Hãy chọn nguồn phụ đề trước khi tạo giọng Việt.");
+        var invalidTranslationCount = voiceTrack.Cues
             .Count(cue => !string.IsNullOrWhiteSpace(cue.TranslatedText)
                 && TranslationQualityValidator.LooksPathological(cue.OriginalText, cue.TranslatedText));
         if (invalidTranslationCount > 0)
@@ -1181,14 +1234,13 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
                 $"Có {invalidTranslationCount} bản dịch bị lặp hoặc dài bất thường. Hãy dịch lại lỗi trước khi tạo giọng Việt.");
         }
 
-        if (!manifest.SubtitleTracks.SelectMany(track => track.Cues)
+        if (!voiceTrack.Cues
             .Any(cue => !string.IsNullOrWhiteSpace(cue.TranslatedText)))
         {
             throw new InvalidOperationException("Hãy dịch phụ đề trước khi tạo giọng Việt.");
         }
 
-        var resolvedVoices = manifest.SubtitleTracks
-            .SelectMany(track => track.Cues)
+        var resolvedVoices = voiceTrack.Cues
             .Where(cue => !string.IsNullOrWhiteSpace(cue.TranslatedText))
             .Select(cue => LocalVoiceCatalog.Resolve(manifest, cue))
             .ToArray();
@@ -1200,7 +1252,7 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
                 "Hãy nhập và lưu API key FPT.AI trước khi tạo giọng online.");
         }
 
-        await EnsureVoiceDependenciesAsync(manifest, cancellationToken);
+        await EnsureVoiceDependenciesAsync(manifest, cancellationToken, voiceTrack);
         _ = await _quotaJobs.StartAsync(
             manifest,
             usesFpt ? "SYNTHESIZE_VOICE_CLOUD" : "SYNTHESIZE_VOICE_LOCAL",
@@ -1220,7 +1272,8 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
                 ["provider"] = usesFpt ? ProtectedVoiceCredentialStore.FptProvider : "local",
                 ["speed"] = Math.Clamp(manifest.Settings.VoiceSpeed, -3, 3).ToString(),
                 [VoiceSynthesisJobExecutor.ForcePhraseRegenerationParameter] = forcePhraseRegeneration.ToString(),
-            });
+            },
+            voiceTrack);
         return Map(manifest);
     }
 
@@ -1285,6 +1338,9 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         var manifest = RequireProject();
+        var exportTrack = SubtitleTrackResolver.RequireActive(
+            manifest,
+            "Hãy chọn nguồn phụ đề trước khi xuất video.");
         if (manifest.SourceVideo is null)
         {
             throw new InvalidOperationException("Hãy nhập video trước khi xuất.");
@@ -1298,16 +1354,27 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
             throw new InvalidOperationException("Hãy bật Âm gốc hoặc Giọng Việt trước khi xuất video.");
         }
 
+        var reusableVoiceTimeline = includeVietnameseVoice
+            ? await VoiceTimelineArtifactValidator.FindReusableAsync(
+                _paths,
+                manifest,
+                exportTrack,
+                cancellationToken)
+            : null;
         if (includeVietnameseVoice
-            && !manifest.AudioTracks.Any(item => item.Role is "VOICE_CUE" or "VOICE_PHRASE"))
+            && reusableVoiceTimeline is null
+            && !manifest.AudioTracks.Any(item =>
+                (item.Role is "VOICE_CUE" or "VOICE_PHRASE")
+                && SubtitleTrackResolver.ArtifactMatches(item, exportTrack)))
         {
             throw new InvalidOperationException("Hãy tạo giọng Việt trước khi xuất video.");
         }
 
-        var steps = includeVietnameseVoice
+        var mustBuildVoiceTimeline = includeVietnameseVoice && reusableVoiceTimeline is null;
+        var steps = mustBuildVoiceTimeline
             ? new[] { "SYNC_VOICE", "EXPORT_VIDEO" }
             : ["EXPORT_VIDEO"];
-        ILocalJobExecutor executor = includeVietnameseVoice
+        ILocalJobExecutor executor = mustBuildVoiceTimeline
             ? new FullExportJobExecutor(
                 new VoiceTimelineJobExecutor(_paths, _projects, manifest),
                 new VideoExportJobExecutor(_paths, _projects, manifest))
@@ -1323,7 +1390,8 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
             new Dictionary<string, string>
             {
                 [VideoExportJobExecutor.DestinationParameter] = Path.GetFullPath(destinationPath),
-            });
+            },
+            exportTrack);
         return Map(manifest);
     }
 
@@ -1342,6 +1410,7 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
     {
         var manifest = RequireProject();
         var job = manifest.Jobs.Single(item => item.JobId == jobId);
+        EnsureJobTrackIsSelected(manifest, job);
         await EnsureJobDependenciesAsync(job, cancellationToken);
         var executor = CreateExecutor(manifest, jobId);
         if (job.QuotaReservationId is null)
@@ -1369,6 +1438,7 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
     {
         var manifest = RequireProject();
         var job = manifest.Jobs.Single(item => item.JobId == jobId);
+        EnsureJobTrackIsSelected(manifest, job);
         if (job.JobType is "TRANSLATE_LOCAL" or "TRANSLATE_CLOUD"
             && !string.IsNullOrWhiteSpace(translationRunMode))
         {
@@ -1437,7 +1507,12 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
     public string GetCurrentVoiceTimelinePath()
     {
         var manifest = RequireProject();
-        var voice = manifest.AudioTracks.LastOrDefault(item => item.Role == "VOICE_TIMELINE")
+        var activeTrack = SubtitleTrackResolver.RequireActive(
+            manifest,
+            "Dự án chưa có nguồn phụ đề đang sử dụng.");
+        var voice = manifest.AudioTracks.LastOrDefault(item =>
+                item.Role == "VOICE_TIMELINE"
+                && SubtitleTrackResolver.ArtifactMatches(item, activeTrack, includeStale: true))
             ?? throw new FileNotFoundException("Dự án chưa có timeline giọng Việt.");
         if (string.IsNullOrWhiteSpace(voice.WorkspaceRelativePath))
         {
@@ -1479,10 +1554,10 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
 
     private async Task EnsureVoiceDependenciesAsync(
         ProjectManifest manifest,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        SubtitleDocument? subtitleTrack = null)
     {
-        var voices = manifest.SubtitleTracks
-            .SelectMany(track => track.Cues)
+        var voices = (subtitleTrack?.Cues ?? SubtitleTrackResolver.GetActive(manifest)?.Cues ?? [])
             .Where(cue => !string.IsNullOrWhiteSpace(cue.TranslatedText))
             .Select(cue => LocalVoiceCatalog.Resolve(manifest, cue))
             .DistinctBy(voice => voice.Engine)
@@ -1646,9 +1721,26 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
                         "Hãy nhập lại API key FPT.AI trước khi tiếp tục job tạo giọng online.");
                 }
 
-                await EnsureVoiceDependenciesAsync(RequireProject(), cancellationToken);
+                var manifest = RequireProject();
+                var jobTrack = job.InputSubtitleTrackId is Guid trackId
+                    ? manifest.SubtitleTracks.SingleOrDefault(track => track.TrackId == trackId)
+                    : SubtitleTrackResolver.GetActive(manifest);
+                await EnsureVoiceDependenciesAsync(manifest, cancellationToken, jobTrack);
                 break;
         }
+    }
+
+    private static void EnsureJobTrackIsSelected(ProjectManifest manifest, LocalJob job)
+    {
+        if (job.InputSubtitleTrackId is not Guid trackId
+            || manifest.ActiveSubtitleTrackId == trackId)
+        {
+            return;
+        }
+
+        var track = manifest.SubtitleTracks.SingleOrDefault(item => item.TrackId == trackId);
+        throw new InvalidOperationException(
+            $"Job này thuộc nguồn phụ đề “{track?.DisplayName ?? "khác"}”. Hãy chọn đúng nguồn phụ đề trước khi tiếp tục.");
     }
 
     private static string GetFeatureCode(string jobType) => jobType switch
@@ -1800,12 +1892,16 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
                 $"{PlaybackUrl}?v={Uri.EscapeDataString(source.Sha256)}");
         }
 
+        var track = SubtitleTrackResolver.GetActive(manifest);
         var subtitleCues = new List<DesktopSubtitleCue>();
-        var voicedCueIds = manifest.AudioTracks
-            .Where(item => item.Role == "VOICE_CUE" && item.CueId.HasValue)
-            .Select(item => item.CueId!.Value)
-            .ToHashSet();
-        var track = manifest.SubtitleTracks.LastOrDefault();
+        var voicedCueIds = track is null
+            ? new HashSet<Guid>()
+            : manifest.AudioTracks
+                .Where(item => item.Role == "VOICE_CUE"
+                    && item.CueId.HasValue
+                    && SubtitleTrackResolver.ArtifactMatches(item, track))
+                .Select(item => item.CueId!.Value)
+                .ToHashSet();
         if (track is not null)
         {
             var orderedCues = track.Cues
@@ -1824,6 +1920,7 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
                 .Where(phrase => phrase.Cues.Count > 1)
                 .Where(phrase => manifest.AudioTracks.Any(media =>
                     media.Role == "VOICE_PHRASE"
+                    && SubtitleTrackResolver.ArtifactMatches(media, track)
                     && string.Equals(media.VoicePhraseId, phrase.PhraseId, StringComparison.Ordinal)
                     && media.CueIds.SequenceEqual(phrase.Cues.Select(cue => cue.CueId))
                     && string.Equals(
@@ -1919,7 +2016,7 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
             }
         }
 
-        var sourceLanguage = LocalLanguageCodes.NormalizeSource(manifest.SourceLanguageCode);
+        var sourceLanguage = LocalLanguageCodes.ResolveProjectSource(manifest);
         var providerId = TranslationProviders.Normalize(manifest.Settings.TranslationProvider);
         var translationModelId = sourceLanguage is null && providerId == TranslationProviders.Local
             ? "auto"
@@ -1936,9 +2033,12 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
                     ? $"{entry.SourceText} = {entry.TargetText}"
                     : $"{entry.SourceText} = {entry.TargetText} | {entry.Note}"));
         var subtitleStyle = SubtitleStyleRules.Normalize(manifest.Settings.SubtitleStyle);
-        var voiceTimeline = manifest.AudioTracks.LastOrDefault(item =>
+        var voiceTimeline = track is null
+            ? null
+            : manifest.AudioTracks.LastOrDefault(item =>
             item.Role == VoiceTimelinePreviewState.TimelineRole
-            && !string.IsNullOrWhiteSpace(item.WorkspaceRelativePath));
+            && !string.IsNullOrWhiteSpace(item.WorkspaceRelativePath)
+            && SubtitleTrackResolver.ArtifactMatches(item, track, includeStale: true));
         var voicePlaybackUrl = voiceTimeline is null
             ? null
             : $"{VoicePlaybackUrl}?v={voiceTimeline.MediaId:N}";
@@ -1994,11 +2094,13 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
             manifest.Settings.VoicePhraseSynthesisEnabled,
             false,
             _voiceCredentials.HasFptKey,
-            manifest.SubtitleTracks
-                .SelectMany(track => track.Cues)
+            (track?.Cues ?? [])
                 .Where(cue => !string.IsNullOrWhiteSpace(cue.TranslatedText))
                 .Sum(cue => cue.TranslatedText.Trim().Length));
         var subtitleRemovalRegions = GetEffectiveSubtitleRemovalRegions(manifest.Settings);
+        var subtitleTracks = manifest.SubtitleTracks
+            .Select(item => MapSubtitleTrack(manifest, item))
+            .ToArray();
         return new DesktopProjectState(
             manifest.ProjectId,
             manifest.Name,
@@ -2066,8 +2168,52 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
             video,
             voicePlaybackUrl,
             voiceTimeline?.IsStale ?? false,
+            manifest.ActiveSubtitleTrackId,
+            subtitleTracks,
             subtitleCues,
             DesktopJobHistorySelector.Select(manifest.Jobs));
+    }
+
+    private static DesktopSubtitleTrackInfo MapSubtitleTrack(
+        ProjectManifest manifest,
+        SubtitleDocument track)
+    {
+        var cueIds = track.Cues.Select(cue => cue.CueId).ToHashSet();
+        var voiceArtifacts = manifest.AudioTracks
+            .Where(item => SubtitleTrackResolver.ArtifactMatches(item, track))
+            .ToArray();
+        var voicedCueIds = voiceArtifacts
+            .Where(item => item.Role is "VOICE_CUE" or "VOICE_PHRASE")
+            .SelectMany(item => item.CueId is Guid cueId ? [cueId] : item.CueIds)
+            .Where(cueIds.Contains)
+            .ToHashSet();
+        var timeline = manifest.AudioTracks.LastOrDefault(item =>
+            item.Role == VoiceTimelinePreviewState.TimelineRole
+            && SubtitleTrackResolver.ArtifactMatches(item, track, includeStale: true));
+        var isActive = manifest.ActiveSubtitleTrackId == track.TrackId;
+        var latestTranslationJob = manifest.Jobs
+            .Where(job => job.JobType is "TRANSLATE_LOCAL" or "TRANSLATE_CLOUD"
+                && (job.InputSubtitleTrackId == track.TrackId
+                    || (isActive && job.InputSubtitleTrackId is null)))
+            .OrderBy(job => job.UpdatedAtUtc)
+            .LastOrDefault();
+
+        return new DesktopSubtitleTrackInfo(
+            track.TrackId,
+            track.DisplayName,
+            track.Source,
+            track.LanguageCode,
+            track.Revision,
+            track.Cues.Count,
+            track.Cues.Count(cue => !string.IsNullOrWhiteSpace(cue.TranslatedText)),
+            track.Cues.Count(cue => !string.IsNullOrWhiteSpace(cue.TranslatedText)
+                && (string.Equals(cue.TranslationQualityStatus, "INVALID", StringComparison.OrdinalIgnoreCase)
+                    || TranslationQualityValidator.LooksPathological(cue.OriginalText, cue.TranslatedText))),
+            voicedCueIds.Count,
+            timeline is not null && !timeline.IsStale,
+            timeline?.IsStale ?? false,
+            latestTranslationJob?.Status.ToString().ToLowerInvariant(),
+            isActive);
     }
 
     private static DesktopVoiceBoundary CreateDesktopVoiceBoundary(

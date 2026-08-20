@@ -86,8 +86,26 @@ export type ProjectInfo = {
   video: VideoInfo | null
   voicePlaybackUrl: string | null
   voicePlaybackStale: boolean
+  activeSubtitleTrackId: string | null
+  subtitleTracks: SubtitleTrackInfo[]
   subtitles: SubtitleSegment[]
   jobs: LocalJobInfo[]
+}
+
+export type SubtitleTrackInfo = {
+  trackId: string
+  displayName: string
+  source: string
+  languageCode: string
+  revision: number
+  cueCount: number
+  translatedCount: number
+  invalidTranslationCount: number
+  voicedCueCount: number
+  hasVoiceTimeline: boolean
+  voiceTimelineStale: boolean
+  latestTranslationJobStatus: string | null
+  isActive: boolean
 }
 
 export type AiStorageInfo = {

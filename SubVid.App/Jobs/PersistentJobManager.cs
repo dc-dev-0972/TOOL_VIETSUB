@@ -32,6 +32,8 @@ public sealed class PersistentJobManager : IAsyncDisposable
     private readonly AppPaths _paths;
     private readonly SemaphoreSlim _globalSlot;
     private readonly ConcurrentDictionary<Guid, ActiveJob> _activeJobs = new();
+    private readonly ConcurrentDictionary<Guid, DateTime> _lastProgressPersistedAt = new();
+    private static readonly TimeSpan ProgressPersistenceInterval = TimeSpan.FromMilliseconds(750);
     private bool _disposed;
 
     public PersistentJobManager(
@@ -262,8 +264,20 @@ public sealed class PersistentJobManager : IAsyncDisposable
         }
         catch (Exception exception)
         {
+            await JobDiagnostics.TryAppendAsync(
+                _paths,
+                project.ProjectId,
+                job.JobId,
+                "execute-job",
+                exception);
             JobStateMachine.Transition(job, LocalJobStatus.Failed);
-            job.ErrorCode = exception is LocalJobException jobException ? jobException.Code : "JOB_UNEXPECTED_ERROR";
+            job.ErrorCode = exception switch
+            {
+                LocalJobException jobException => jobException.Code,
+                UnauthorizedAccessException => "FILE_ACCESS_DENIED",
+                IOException => "FILE_IO_ERROR",
+                _ => "JOB_UNEXPECTED_ERROR",
+            };
             job.ErrorMessage = exception.Message;
             var failedStep = job.Steps.SingleOrDefault(item => item.Code == job.CurrentStep)
                 ?? job.Steps.FirstOrDefault(item => item.Status == LocalJobStatus.Running);
@@ -274,8 +288,20 @@ public sealed class PersistentJobManager : IAsyncDisposable
                 failedStep.ErrorMessage = job.ErrorMessage;
             }
             project.Status = ProjectStates.Failed;
-            await _workspace.SaveAsync(project);
-            await AppendEventAsync(project.ProjectId, job, "FAILED", exception.Message, CancellationToken.None);
+            try
+            {
+                await _workspace.SaveAsync(project);
+                await AppendEventAsync(project.ProjectId, job, "FAILED", exception.Message, CancellationToken.None);
+            }
+            catch (Exception persistenceException)
+            {
+                await JobDiagnostics.TryAppendAsync(
+                    _paths,
+                    project.ProjectId,
+                    job.JobId,
+                    "persist-job-failure",
+                    persistenceException);
+            }
         }
         finally
         {
@@ -283,6 +309,7 @@ public sealed class PersistentJobManager : IAsyncDisposable
             {
                 _globalSlot.Release();
             }
+            _lastProgressPersistedAt.TryRemove(job.JobId, out _);
             _activeJobs.TryRemove(job.JobId, out _);
             active.Dispose();
             JobChanged?.Invoke(this, job);
@@ -297,6 +324,7 @@ public sealed class PersistentJobManager : IAsyncDisposable
     {
         var step = job.Steps.SingleOrDefault(item => item.Code == update.StepCode)
             ?? throw new InvalidOperationException($"Job không có bước {update.StepCode}.");
+        var previousStepStatus = step.Status;
         if (step.Status is LocalJobStatus.Pending or LocalJobStatus.Paused or LocalJobStatus.Interrupted)
         {
             step.Status = LocalJobStatus.Running;
@@ -311,11 +339,45 @@ public sealed class PersistentJobManager : IAsyncDisposable
 
         job.CurrentStep = update.StepCode;
         job.ProgressPercent = Math.Clamp(update.JobProgressPercent, 0, 100);
-        job.UpdatedAtUtc = DateTime.UtcNow;
-        await _workspace.SaveAsync(project, cancellationToken);
+        var nowUtc = DateTime.UtcNow;
+        job.UpdatedAtUtc = nowUtc;
+        var shouldPersist = previousStepStatus != LocalJobStatus.Running
+            || step.Status == LocalJobStatus.Completed
+            || !string.IsNullOrWhiteSpace(update.Message)
+            || !_lastProgressPersistedAt.TryGetValue(job.JobId, out var lastPersistedAt)
+            || nowUtc - lastPersistedAt >= ProgressPersistenceInterval;
+        if (shouldPersist)
+        {
+            _lastProgressPersistedAt[job.JobId] = nowUtc;
+            try
+            {
+                await _workspace.SaveAsync(project, cancellationToken);
+            }
+            catch (Exception exception) when (JobFileOperations.IsTransientFileAccess(exception))
+            {
+                await JobDiagnostics.TryAppendAsync(
+                    _paths,
+                    project.ProjectId,
+                    job.JobId,
+                    "persist-progress",
+                    exception);
+            }
+        }
         if (!string.IsNullOrWhiteSpace(update.Message))
         {
-            await AppendEventAsync(project.ProjectId, job, "PROGRESS", update.Message, cancellationToken);
+            try
+            {
+                await AppendEventAsync(project.ProjectId, job, "PROGRESS", update.Message, cancellationToken);
+            }
+            catch (Exception exception) when (JobFileOperations.IsTransientFileAccess(exception))
+            {
+                await JobDiagnostics.TryAppendAsync(
+                    _paths,
+                    project.ProjectId,
+                    job.JobId,
+                    "append-progress-event",
+                    exception);
+            }
         }
 
         JobChanged?.Invoke(this, job);

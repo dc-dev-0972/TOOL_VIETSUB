@@ -33,6 +33,11 @@ import {
   ZoomOut,
 } from 'lucide-react'
 import { formatBytes } from '../lib/format'
+import {
+  maximumPreviewDimension,
+  minimumPreviewDimension,
+  resizePreviewDimensions,
+} from '../lib/previewSizing'
 import { normalizeSubtitleText } from '../lib/subtitleStyle'
 import {
   createSubtitleRemovalRegion,
@@ -79,7 +84,7 @@ type PreviewPanelProps = {
   onVideoTransformChange: (settings: VideoTransformSettings) => void
 }
 
-type PreviewViewMode = 'fit' | 'fill' | 'actual'
+type PreviewViewMode = 'fit' | 'fill' | 'actual' | 'custom'
 
 type PreviewSize = {
   width: number
@@ -178,6 +183,8 @@ export function PreviewPanel({
   const [playbackFailed, setPlaybackFailed] = useState(false)
   const [playControlVisible, setPlayControlVisible] = useState(true)
   const [compactToolsOpen, setCompactToolsOpen] = useState(false)
+  const [sizeEditorOpen, setSizeEditorOpen] = useState(false)
+  const [customPreviewSize, setCustomPreviewSize] = useState<PreviewSize | null>(null)
   const [stageSize, setStageSize] = useState<PreviewSize>({ width: 0, height: 0 })
   const [mediaSize, setMediaSize] = useState<PreviewSize | null>(null)
   const [draftRemoval, setDraftRemoval] = useState(subtitleRemoval)
@@ -195,6 +202,7 @@ export function PreviewPanel({
   const playerShellRef = useRef<HTMLDivElement>(null)
   const playControlTimerRef = useRef<number | null>(null)
   const compactToolsRef = useRef<HTMLDivElement>(null)
+  const sizeEditorRef = useRef<HTMLDivElement>(null)
   const draftRemovalRef = useRef(subtitleRemoval)
   const removalHoverExitTimerRef = useRef<number | null>(null)
   const removalDropTargetActiveRef = useRef(false)
@@ -269,7 +277,31 @@ export function PreviewPanel({
   }, [compactToolsOpen])
 
   useEffect(() => {
-    if (!video || busy) setCompactToolsOpen(false)
+    if (!sizeEditorOpen) return
+
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target
+      if (target instanceof Node && !sizeEditorRef.current?.contains(target)) {
+        setSizeEditorOpen(false)
+      }
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSizeEditorOpen(false)
+    }
+
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [sizeEditorOpen])
+
+  useEffect(() => {
+    if (!video || busy) {
+      setCompactToolsOpen(false)
+      setSizeEditorOpen(false)
+    }
   }, [busy, video])
 
   const revealPlayControl = useCallback(() => {
@@ -377,6 +409,8 @@ export function PreviewPanel({
     setPlaybackFailed(false)
     setViewMode('fit')
     setZoom(100)
+    setCustomPreviewSize(null)
+    setSizeEditorOpen(false)
     setMediaSize(video?.width && video.height ? { width: video.width, height: video.height } : null)
   }, [video?.fileName, video?.height, video?.playbackUrl, video?.width])
 
@@ -390,10 +424,13 @@ export function PreviewPanel({
   const fillScale = Math.max(stageSize.width / sourceWidth, stageSize.height / sourceHeight)
   const baseScale = viewMode === 'fit' ? fitScale : viewMode === 'fill' ? fillScale : 1
   const renderedScale = baseScale * (zoom / 100)
-  const renderedSize = {
+  const automaticRenderedSize = {
     width: Math.max(1, sourceWidth * renderedScale),
     height: Math.max(1, sourceHeight * renderedScale),
   }
+  const renderedSize = viewMode === 'custom' && customPreviewSize
+    ? customPreviewSize
+    : automaticRenderedSize
   const canvasSize = {
     width: viewMode === 'fill' ? stageSize.width : Math.max(stageSize.width, renderedSize.width + previewInset),
     height: viewMode === 'fill'
@@ -423,6 +460,27 @@ export function PreviewPanel({
   const selectViewMode = (mode: PreviewViewMode) => {
     setViewMode(mode)
     setZoom(100)
+    setCustomPreviewSize(null)
+  }
+
+  const updateCustomPreviewSize = (axis: 'width' | 'height', value: number) => {
+    const next = resizePreviewDimensions(
+      renderedSize,
+      sourceWidth / sourceHeight,
+      axis,
+      value,
+    )
+    setCustomPreviewSize(next)
+    setViewMode('custom')
+  }
+
+  const adjustPreviewZoom = (direction: -1 | 1) => {
+    if (viewMode === 'custom') {
+      const factor = direction > 0 ? 1.1 : 0.9
+      updateCustomPreviewSize('width', renderedSize.width * factor)
+      return
+    }
+    setZoom((value) => Math.min(400, Math.max(25, value + direction * 10)))
   }
 
   const handleDrop = (event: DragEvent) => {
@@ -895,11 +953,25 @@ export function PreviewPanel({
         </div>
 
         <div className="zoom-control" aria-label="Mức thu phóng">
-          <IconButton label="Thu nhỏ" size="small" onClick={() => setZoom((value) => Math.max(50, value - 10))}>
+          <IconButton
+            label="Thu nhỏ"
+            size="small"
+            disabled={!video}
+            onClick={() => adjustPreviewZoom(-1)}
+          >
             <ZoomOut size={16} />
           </IconButton>
-          <output aria-live="polite">{zoom}%</output>
-          <IconButton label="Phóng to" size="small" onClick={() => setZoom((value) => Math.min(200, value + 10))}>
+          <output aria-live="polite">
+            {viewMode === 'custom'
+              ? `${Math.round(renderedSize.width)}×${Math.round(renderedSize.height)}`
+              : `${zoom}%`}
+          </output>
+          <IconButton
+            label="Phóng to"
+            size="small"
+            disabled={!video}
+            onClick={() => adjustPreviewZoom(1)}
+          >
             <ZoomIn size={16} />
           </IconButton>
           <span className="zoom-control__divider" aria-hidden="true" />
@@ -931,6 +1003,80 @@ export function PreviewPanel({
           >
             <span aria-hidden="true">1:1</span>
           </IconButton>
+          <div ref={sizeEditorRef} className="preview-size-control">
+            <IconButton
+              label="Chỉnh trực tiếp chiều rộng và chiều cao xem trước"
+              size="small"
+              className="preview-size-trigger"
+              active={viewMode === 'custom' || sizeEditorOpen}
+              aria-haspopup="dialog"
+              aria-expanded={sizeEditorOpen}
+              disabled={!video}
+              onClick={() => setSizeEditorOpen((current) => !current)}
+            >
+              <Maximize size={15} />
+            </IconButton>
+            {sizeEditorOpen && video ? (
+              <div
+                className="preview-size-popover"
+                role="dialog"
+                aria-label="Kích thước xem trước"
+              >
+                <div className="preview-size-popover__heading">
+                  <span>KÍCH THƯỚC XEM TRƯỚC</span>
+                  <strong>{sourceWidth}×{sourceHeight} nguồn</strong>
+                </div>
+                <div className="preview-size-fields">
+                  <label>
+                    <span>Rộng</span>
+                    <span className="preview-size-input">
+                      <input
+                        type="number"
+                        min={minimumPreviewDimension}
+                        max={maximumPreviewDimension}
+                        step={1}
+                        value={Math.round(renderedSize.width)}
+                        aria-label="Chiều rộng xem trước"
+                        onFocus={(event) => event.currentTarget.select()}
+                        onChange={(event) => updateCustomPreviewSize('width', event.currentTarget.valueAsNumber)}
+                      />
+                      <small>px</small>
+                    </span>
+                  </label>
+                  <span className="preview-size-link" title="Luôn giữ đúng tỉ lệ video" aria-label="Giữ tỉ lệ video">
+                    <span aria-hidden="true" />
+                  </span>
+                  <label>
+                    <span>Cao</span>
+                    <span className="preview-size-input">
+                      <input
+                        type="number"
+                        min={minimumPreviewDimension}
+                        max={maximumPreviewDimension}
+                        step={1}
+                        value={Math.round(renderedSize.height)}
+                        aria-label="Chiều cao xem trước"
+                        onFocus={(event) => event.currentTarget.select()}
+                        onChange={(event) => updateCustomPreviewSize('height', event.currentTarget.valueAsNumber)}
+                      />
+                      <small>px</small>
+                    </span>
+                  </label>
+                </div>
+                <p>Hai chiều được khóa theo tỉ lệ video để phụ đề và vùng che luôn khớp.</p>
+                <button
+                  type="button"
+                  className="preview-size-reset"
+                  onClick={() => {
+                    selectViewMode('fit')
+                    setSizeEditorOpen(false)
+                  }}
+                >
+                  Đặt lại vừa khung
+                </button>
+              </div>
+            ) : null}
+          </div>
         </div>
 
         <div className="editing-tools" role="toolbar" aria-label="Công cụ chỉnh sửa">
@@ -939,7 +1085,6 @@ export function PreviewPanel({
             { id: 'hand', label: 'Di chuyển', Icon: Hand },
             { id: 'text', label: 'Văn bản', Icon: Type },
             { id: 'scan', label: 'Vùng xóa phụ đề gốc', Icon: ScanLine },
-            { id: 'frame', label: 'Khung', Icon: Maximize },
             { id: 'image', label: 'Ảnh', Icon: Image },
             { id: 'color', label: 'Màu sắc', Icon: Palette },
           ].map(({ id, label, Icon }) => (
@@ -978,7 +1123,7 @@ export function PreviewPanel({
       <div
         ref={stageRef}
         className={`preview-stage preview-stage--${viewMode} ${video?.playbackUrl ? 'has-player' : ''}`}
-        aria-label={video ? `Khung xem trước: ${viewMode === 'fit' ? 'vừa khung' : viewMode === 'fill' ? 'lấp đầy' : 'kích thước thật'}` : undefined}
+        aria-label={video ? `Khung xem trước: ${viewMode === 'fit' ? 'vừa khung' : viewMode === 'fill' ? 'lấp đầy' : viewMode === 'custom' ? 'kích thước tùy chỉnh' : 'kích thước thật'}` : undefined}
       >
         {video ? (
           video.playbackUrl ? (

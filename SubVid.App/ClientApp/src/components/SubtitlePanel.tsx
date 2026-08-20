@@ -17,13 +17,15 @@ import {
 } from 'lucide-react'
 import { formatClock } from '../lib/format'
 import { getVirtualRowRange, updateVirtualViewport } from '../lib/longFormVirtualization'
-import type { SubtitleSegment, VoiceInfo } from '../types'
+import type { SubtitleSegment, SubtitleTrackInfo, VoiceInfo } from '../types'
 import { IconButton, SegmentTab } from './Ui'
 
 type Filter = 'all' | 'untranslated' | 'review' | 'missing-audio' | 'invalid-translation' | 'voice-timing'
 
 type SubtitlePanelProps = {
   segments: SubtitleSegment[]
+  tracks: SubtitleTrackInfo[]
+  activeTrackId: string | null
   selectedId: number | null
   onSelect: (id: number) => void
   busy: boolean
@@ -31,6 +33,7 @@ type SubtitlePanelProps = {
   onExportSrt: () => void
   onTranslate: () => void
   onSynthesizeVoice: () => void
+  onActivateTrack: (trackId: string) => void
   onUpdateSegment: (cueId: string, original: string, translated: string) => void
   voices: VoiceInfo[]
   onUpdateVoice: (cueId: string, speaker: string, voiceId: string | null) => void
@@ -45,6 +48,8 @@ const statusLabels: Record<SubtitleSegment['status'], string> = {
 
 export function SubtitlePanel({
   segments,
+  tracks,
+  activeTrackId,
   selectedId,
   onSelect,
   busy,
@@ -52,6 +57,7 @@ export function SubtitlePanel({
   onExportSrt,
   onTranslate,
   onSynthesizeVoice,
+  onActivateTrack,
   onUpdateSegment,
   voices,
   onUpdateVoice,
@@ -106,6 +112,28 @@ export function SubtitlePanel({
   const timingReviewCount = segments.filter(
     (segment) => segment.voiceTiming?.status === 'REVIEW_REQUIRED' || segment.voiceTiming?.status === 'INVALID',
   ).length
+  const activeTrack = tracks.find((track) => track.trackId === activeTrackId)
+    ?? tracks.find((track) => track.isActive)
+    ?? null
+  const untranslatedCount = activeTrack
+    ? Math.max(0, activeTrack.cueCount - activeTrack.translatedCount)
+    : Math.max(0, segments.length - translatedCount)
+  const activeTrackKind = activeTrack?.source === 'PADDLE_OCR_LOCAL'
+    ? 'OCR'
+    : activeTrack?.source === 'WHISPER_LOCAL'
+      ? 'Whisper'
+      : activeTrack?.source === 'IMPORTED_SRT'
+        ? 'SRT'
+        : 'phụ đề'
+  const translateLabel = invalidTranslationCount > 0
+    ? `Dịch lại ${invalidTranslationCount} lỗi`
+    : untranslatedCount > 0
+      ? activeTrack && activeTrack.translatedCount > 0
+        ? `Dịch tiếp ${untranslatedCount}/${activeTrack.cueCount} · ${activeTrackKind}`
+        : `Dịch ${activeTrack?.cueCount ?? segments.length} câu · ${activeTrackKind}`
+      : timingReviewCount > 0
+        ? `Rút gọn ${timingReviewCount} câu`
+        : `Dịch lại ${activeTrackKind}`
 
   useEffect(() => {
     setDraftOriginal(selectedSegment?.original ?? '')
@@ -135,6 +163,84 @@ export function SubtitlePanel({
           label="Thuộc tính"
           onClick={() => setTab('properties')}
         />
+      </div>
+
+      {activeTrack ? (
+        <div className="subtitle-track-switcher">
+          <label htmlFor="active-subtitle-track">Nguồn phụ đề đang dùng</label>
+          <select
+            id="active-subtitle-track"
+            value={activeTrack.trackId}
+            disabled={busy || tracks.length < 2}
+            onChange={(event) => onActivateTrack(event.target.value)}
+          >
+            {tracks.map((track) => (
+              <option key={track.trackId} value={track.trackId}>
+                {track.displayName} · {track.translatedCount}/{track.cueCount} đã dịch
+              </option>
+            ))}
+          </select>
+          <small>
+            Bản dịch {activeTrack.translatedCount}/{activeTrack.cueCount} · Giọng {activeTrack.voicedCueCount}/{activeTrack.cueCount}
+          </small>
+          {activeTrack.latestTranslationJobStatus === 'interrupted' ? (
+            <p className="subtitle-track-notice is-warning">
+              <CircleAlert size={14} />
+              Job dịch của nguồn này đã bị gián đoạn. Bạn có thể tiếp tục phần còn lại.
+            </p>
+          ) : null}
+          {activeTrack.voiceTimelineStale ? (
+            <p className="subtitle-track-notice is-warning">
+              <CircleAlert size={14} />
+              Timeline giọng của nguồn này đã cũ. Hãy tạo giọng lại trước khi xuất video.
+            </p>
+          ) : activeTrack.voicedCueCount > 0 && !activeTrack.hasVoiceTimeline ? (
+            <p className="subtitle-track-notice">
+              <CircleAlert size={14} />
+              Có {activeTrack.voicedCueCount} câu đã có audio nhưng chưa có timeline giọng phù hợp.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="subtitle-actions">
+        <button
+          type="button"
+          className={invalidTranslationCount > 0 ? 'is-warning' : undefined}
+          onClick={onTranslate}
+          disabled={busy || segments.length === 0}
+        >
+          <WandSparkles size={15} />
+          <span>{translateLabel}</span>
+        </button>
+        <button
+          type="button"
+          onClick={onSynthesizeVoice}
+          disabled={busy || translatedCount === 0 || invalidTranslationCount > 0}
+          title={invalidTranslationCount > 0
+            ? 'Cần dịch lại các phân đoạn lỗi trước khi tạo giọng.'
+            : undefined}
+        >
+          <AudioLines size={15} />
+          <span>Tạo giọng</span>
+        </button>
+        <button
+          type="button"
+          className="is-accent"
+          onClick={onImportSrt}
+          disabled={busy}
+        >
+          <FileUp size={15} />
+          <span>Nhập SRT</span>
+        </button>
+        <button
+          type="button"
+          onClick={onExportSrt}
+          disabled={busy || segments.length === 0}
+        >
+          <Download size={15} />
+          <span>Xuất SRT</span>
+        </button>
       </div>
 
       {tab === 'subtitles' ? (
@@ -193,50 +299,6 @@ export function SubtitlePanel({
                 {item.label}
               </button>
             ))}
-          </div>
-
-          <div className="subtitle-actions">
-            <button
-              type="button"
-              className={invalidTranslationCount > 0 ? 'is-warning' : undefined}
-              onClick={onTranslate}
-              disabled={busy || segments.length === 0}
-            >
-              <WandSparkles size={15} />
-              <span>{invalidTranslationCount > 0
-                ? `Dịch lại ${invalidTranslationCount} lỗi`
-                : timingReviewCount > 0
-                  ? `Rút gọn ${timingReviewCount} câu`
-                  : 'Dịch'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={onSynthesizeVoice}
-              disabled={busy || translatedCount === 0 || invalidTranslationCount > 0}
-              title={invalidTranslationCount > 0
-                ? 'Cần dịch lại các phân đoạn lỗi trước khi tạo giọng.'
-                : undefined}
-            >
-              <AudioLines size={15} />
-              <span>Tạo giọng</span>
-            </button>
-            <button
-              type="button"
-              className="is-accent"
-              onClick={onImportSrt}
-              disabled={busy}
-            >
-              <FileUp size={15} />
-              <span>Nhập SRT</span>
-            </button>
-            <button
-              type="button"
-              onClick={onExportSrt}
-              disabled={busy || segments.length === 0}
-            >
-              <Download size={15} />
-              <span>Xuất SRT</span>
-            </button>
           </div>
 
           {timingAnalyzedCount > 0 ? (

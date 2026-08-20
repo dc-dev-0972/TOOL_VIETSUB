@@ -92,9 +92,10 @@ public sealed class TranscriptionJobExecutor : ILocalJobExecutor
 
         var audioPath = _paths.GetProjectPath(_project.ProjectId, audio.WorkspaceRelativePath);
         var requestedLanguage = ResolveRequestedLanguage();
-        var track = GetOrCreateWhisperTrack(requestedLanguage);
+        var track = GetOrCreateWhisperTrack(job, requestedLanguage);
         if (job.AttemptCount <= 1)
         {
+            BeginRecognitionRevision(track, job);
             track.Cues.RemoveAll(cue => !cue.OriginalLocked);
         }
 
@@ -158,13 +159,14 @@ public sealed class TranscriptionJobExecutor : ILocalJobExecutor
         CancellationToken cancellationToken)
     {
         var requestedLanguage = ResolveRequestedLanguage();
-        var track = GetOrCreateWhisperTrack(requestedLanguage);
+        var track = GetOrCreateWhisperTrack(job, requestedLanguage);
         var checkpointStore = new TranscriptionChunkCheckpointStore(
             _paths,
             _project.ProjectId,
             job.JobId);
         if (job.AttemptCount <= 1)
         {
+            BeginRecognitionRevision(track, job);
             track.Cues.RemoveAll(cue => !cue.OriginalLocked);
             checkpointStore.Reset();
         }
@@ -376,18 +378,19 @@ public sealed class TranscriptionJobExecutor : ILocalJobExecutor
         LocalLanguageCodes.NormalizeSource(_languageCode)
         ?? LocalLanguageCodes.NormalizeSource(_project.SourceLanguageCode);
 
-    private SubtitleDocument GetOrCreateWhisperTrack(string? requestedLanguage)
+    private SubtitleDocument GetOrCreateWhisperTrack(LocalJob job, string? requestedLanguage)
     {
-        var track = _project.SubtitleTracks.LastOrDefault(item => item.Source == "WHISPER_LOCAL");
-        if (track is null)
-        {
-            track = new SubtitleDocument
-            {
-                Source = "WHISPER_LOCAL",
-                LanguageCode = requestedLanguage ?? "und",
-            };
-            _project.SubtitleTracks.Add(track);
-        }
+        var track = job.InputSubtitleTrackId is null
+            ? SubtitleTrackResolver.GetOrCreateSourceTrack(
+                _project,
+                "WHISPER_LOCAL",
+                requestedLanguage ?? "und")
+            : SubtitleTrackResolver.ResolveJobTrack(
+                _project,
+                job,
+                "Không tìm thấy track Whisper của job.");
+        job.InputSubtitleTrackId ??= track.TrackId;
+        job.InputSubtitleTrackRevision ??= track.Revision;
 
         if (requestedLanguage is not null)
         {
@@ -396,6 +399,18 @@ public sealed class TranscriptionJobExecutor : ILocalJobExecutor
         }
 
         return track;
+    }
+
+    private void BeginRecognitionRevision(SubtitleDocument track, LocalJob job)
+    {
+        if (track.Cues.Count == 0)
+        {
+            return;
+        }
+
+        SubtitleTrackResolver.MarkTrackArtifactsStale(_project, track);
+        SubtitleTrackResolver.BeginRevision(track);
+        job.InputSubtitleTrackRevision = track.Revision;
     }
 
     private void ApplyDetectedLanguage(

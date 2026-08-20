@@ -114,17 +114,25 @@ public sealed class OcrJobExecutor : ILocalJobExecutor
                 throw new LocalJobException("OCR_FRAMES_EMPTY", "Không trích được khung hình để OCR.");
             }
 
-            var track = _project.SubtitleTracks.LastOrDefault(item => item.Source == "PADDLE_OCR_LOCAL");
-            if (track is null)
-            {
-                track = new SubtitleDocument { Source = "PADDLE_OCR_LOCAL", LanguageCode = _languageCode };
-                _project.SubtitleTracks.Add(track);
-            }
+            var track = job.InputSubtitleTrackId is null
+                ? SubtitleTrackResolver.GetOrCreateSourceTrack(_project, "PADDLE_OCR_LOCAL", _languageCode)
+                : SubtitleTrackResolver.ResolveJobTrack(
+                    _project,
+                    job,
+                    "Không tìm thấy track OCR của job.");
+            job.InputSubtitleTrackId ??= track.TrackId;
+            job.InputSubtitleTrackRevision ??= track.Revision;
 
             track.LanguageCode = _languageCode;
 
             if (job.AttemptCount <= 1)
             {
+                if (track.Cues.Count > 0)
+                {
+                    SubtitleTrackResolver.MarkTrackArtifactsStale(_project, track);
+                    SubtitleTrackResolver.BeginRevision(track);
+                    job.InputSubtitleTrackRevision = track.Revision;
+                }
                 track.Cues.RemoveAll(cue => !cue.OriginalLocked);
             }
 
@@ -163,6 +171,7 @@ public sealed class OcrJobExecutor : ILocalJobExecutor
 
             accumulator.Complete();
             track.Cues = MergeCues(locked, track.Cues, accumulator.Completed, checkpoint);
+            track.UpdatedAtUtc = DateTime.UtcNow;
             if (track.Cues.Count == 0)
             {
                 throw new LocalJobException(

@@ -103,7 +103,9 @@ public sealed class FfmpegProgressRunner : IFfmpegProgressRunner
                 "Windows không thể khởi động FFmpeg. Hãy kiểm tra quyền truy cập và cấu hình công cụ media.");
         }
 
-        var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
+        // Keep draining stderr even when cancellation or a progress callback fails,
+        // otherwise FFmpeg can block on a full pipe while the host is terminating it.
+        var errorTask = process.StandardError.ReadToEndAsync(CancellationToken.None);
         try
         {
             string? line;
@@ -114,29 +116,32 @@ public sealed class FfmpegProgressRunner : IFfmpegProgressRunner
                     && durationSeconds > 0)
                 {
                     var percent = Math.Clamp(microseconds / 1_000_000d / durationSeconds * 100d, 0, 99.5);
-                    await reportProgress(percent);
+                    await ReportProgressAndTerminateOnFailureAsync(
+                        process,
+                        reportProgress,
+                        percent);
                 }
                 else if (line == "progress=end")
                 {
-                    await reportProgress(100);
+                    await ReportProgressAndTerminateOnFailureAsync(
+                        process,
+                        reportProgress,
+                        100);
                 }
             }
 
             await process.WaitForExitAsync(cancellationToken);
         }
-        catch (OperationCanceledException)
+        catch
         {
             try
             {
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                    await process.WaitForExitAsync(CancellationToken.None);
-                }
+                await TerminateProcessTreeAsync(process);
+                _ = await errorTask;
             }
-            catch (InvalidOperationException)
+            catch
             {
-                // Process exited while cancellation was being handled.
+                // Preserve the callback/cancellation failure that stopped FFmpeg.
             }
 
             throw;
@@ -151,6 +156,45 @@ public sealed class FfmpegProgressRunner : IFfmpegProgressRunner
             throw new LocalJobException(
                 "FFMPEG_PROCESS_FAILED",
                 "FFmpeg không thể xử lý video: " + GetLastErrorLine(standardError));
+        }
+    }
+
+    internal static async ValueTask ReportProgressAndTerminateOnFailureAsync(
+        Process process,
+        Func<double, ValueTask> reportProgress,
+        double percent)
+    {
+        try
+        {
+            await reportProgress(percent);
+        }
+        catch
+        {
+            try
+            {
+                await TerminateProcessTreeAsync(process);
+            }
+            catch
+            {
+                // The callback failure is the actionable root cause.
+            }
+            throw;
+        }
+    }
+
+    private static async Task TerminateProcessTreeAsync(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync(CancellationToken.None);
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // The process exited between the state check and termination.
         }
     }
 

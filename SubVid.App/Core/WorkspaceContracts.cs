@@ -32,8 +32,25 @@ public sealed record DesktopProjectState(
     DesktopVideoInfo? Video,
     string? VoicePlaybackUrl,
     bool VoicePlaybackStale,
+    Guid? ActiveSubtitleTrackId,
+    IReadOnlyList<DesktopSubtitleTrackInfo> SubtitleTracks,
     IReadOnlyList<DesktopSubtitleCue> Subtitles,
     IReadOnlyList<LocalJob> Jobs);
+
+public sealed record DesktopSubtitleTrackInfo(
+    Guid TrackId,
+    string DisplayName,
+    string Source,
+    string LanguageCode,
+    int Revision,
+    int CueCount,
+    int TranslatedCount,
+    int InvalidTranslationCount,
+    int VoicedCueCount,
+    bool HasVoiceTimeline,
+    bool VoiceTimelineStale,
+    string? LatestTranslationJobStatus,
+    bool IsActive);
 
 public sealed record DesktopAiStorageInfo(
     string RootPath,

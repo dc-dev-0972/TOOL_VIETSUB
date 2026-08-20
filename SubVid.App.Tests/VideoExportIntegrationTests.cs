@@ -408,6 +408,13 @@ public sealed class VideoExportIntegrationTests : IDisposable
         };
         project.Settings.OriginalAudioEnabled = false;
         project.Settings.VietnameseVoiceEnabled = true;
+        var track = new SubtitleDocument
+        {
+            LanguageCode = "en",
+            Cues = [new SubtitleCue { OriginalText = "Hello", TranslatedText = "Xin chào" }],
+        };
+        project.SubtitleTracks.Add(track);
+        project.ActiveSubtitleTrackId = track.TrackId;
         project.AudioTracks.Add(new LocalMediaReference
         {
             Role = "VOICE_TIMELINE",

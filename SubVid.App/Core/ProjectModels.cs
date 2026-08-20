@@ -14,7 +14,7 @@ public static class ProjectStates
 
 public sealed class ProjectManifest
 {
-    public int SchemaVersion { get; set; } = 1;
+    public int SchemaVersion { get; set; } = 2;
 
     public Guid ProjectId { get; set; }
 
@@ -47,6 +47,8 @@ public sealed class ProjectManifest
 
     [JsonIgnore]
     public List<SubtitleDocument> SubtitleTracks { get; set; } = [];
+
+    public Guid? ActiveSubtitleTrackId { get; set; }
 
     // Subtitle data is persisted in project.db. This write-only compatibility
     // bridge lets schema-v1 manifests migrate their embedded subtitleTracks on
@@ -397,6 +399,12 @@ public sealed class LocalMediaReference
 
     public string? ContentFingerprint { get; set; }
 
+    public Guid? SourceSubtitleTrackId { get; set; }
+
+    public int? SourceSubtitleTrackRevision { get; set; }
+
+    public string? ArtifactStatus { get; set; }
+
     public bool IsStale { get; set; }
 
     public DateTime SourceLastWriteAtUtc { get; set; }
@@ -440,6 +448,14 @@ public sealed class MediaMetadata
 public sealed class SubtitleDocument
 {
     public Guid TrackId { get; set; } = Guid.NewGuid();
+
+    public string DisplayName { get; set; } = string.Empty;
+
+    public int Revision { get; set; } = 1;
+
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 
     public string LanguageCode { get; set; } = "vi";
 
@@ -606,6 +622,10 @@ public sealed class LocalJob
     public string? ErrorCode { get; set; }
 
     public string? ErrorMessage { get; set; }
+
+    public Guid? InputSubtitleTrackId { get; set; }
+
+    public int? InputSubtitleTrackRevision { get; set; }
 
     public Guid? QuotaReservationId { get; set; }
 

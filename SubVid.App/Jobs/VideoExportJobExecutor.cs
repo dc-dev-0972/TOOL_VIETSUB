@@ -41,6 +41,21 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
     {
         var source = _project.SourceVideo
             ?? throw new LocalJobException("MEDIA_SOURCE_MISSING", "Dự án chưa có video nguồn.", retryable: false);
+        SubtitleDocument track;
+        try
+        {
+            track = SubtitleTrackResolver.ResolveJobTrack(
+                _project,
+                job,
+                "Chưa có phụ đề để xuất.");
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new LocalJobException(
+                "SUBTITLE_TRACK_CHANGED",
+                exception.Message,
+                retryable: false);
+        }
         var sourcePath = source.ImportMode == "COPY" && source.WorkspaceRelativePath is not null
             ? _paths.GetProjectPath(_project.ProjectId, source.WorkspaceRelativePath)
             : Path.GetFullPath(source.OriginalPath);
@@ -72,7 +87,9 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
         string? voicePath = null;
         if (includeVietnameseVoice)
         {
-            var voice = _project.AudioTracks.LastOrDefault(item => item.Role == "VOICE_TIMELINE")
+            var voice = _project.AudioTracks.LastOrDefault(item =>
+                    item.Role == "VOICE_TIMELINE"
+                    && SubtitleTrackResolver.ArtifactMatches(item, track, includeStale: true))
                 ?? throw new LocalJobException("VOICE_TIMELINE_MISSING", "Hãy đồng bộ giọng Việt trước khi xuất video.", retryable: false);
             if (voice.IsStale)
             {
@@ -134,8 +151,6 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
         SubtitleCue[] translatedCues = [];
         if (includeVietnameseSubtitles)
         {
-            var track = _project.SubtitleTracks.LastOrDefault(item => item.Cues.Count > 0)
-                ?? throw new LocalJobException("SUBTITLE_TRACK_MISSING", "Chưa có phụ đề để xuất.", retryable: false);
             translatedCues = track.Cues
                 .Where(cue => !string.IsNullOrWhiteSpace(cue.TranslatedText))
                 .OrderBy(cue => cue.StartMilliseconds)
@@ -167,6 +182,8 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
         var externalPartial = Path.Combine(
             destinationDirectory,
             $".{Path.GetFileNameWithoutExtension(destination)}.{job.JobId:N}.partial.mp4");
+        var renderValidated = false;
+        var externalPartialReady = false;
         try
         {
             if (includeVietnameseSubtitles)
@@ -236,11 +253,21 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
                 throw new LocalJobException("EXPORT_VALIDATION_FAILED", "Video xuất không vượt qua kiểm tra kỹ thuật.");
             }
 
-            File.Move(renderPartial, projectOutput, overwrite: true);
+            renderValidated = true;
+            await JobFileOperations.MoveWithRetryAsync(
+                renderPartial,
+                projectOutput,
+                overwrite: true,
+                cancellationToken);
             if (!string.Equals(projectOutput, destination, StringComparison.OrdinalIgnoreCase))
             {
                 File.Copy(projectOutput, externalPartial, overwrite: true);
-                File.Move(externalPartial, destination, overwrite: true);
+                externalPartialReady = true;
+                await JobFileOperations.MoveWithRetryAsync(
+                    externalPartial,
+                    destination,
+                    overwrite: true,
+                    cancellationToken);
             }
 
             job.Steps.Single(item => item.Code == "EXPORT_VIDEO").OutputRelativePath = relativeOutput;
@@ -249,9 +276,30 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
         }
         finally
         {
-            if (File.Exists(subtitlePath)) File.Delete(subtitlePath);
-            if (File.Exists(renderPartial)) File.Delete(renderPartial);
-            if (File.Exists(externalPartial)) File.Delete(externalPartial);
+            await JobFileOperations.TryDeleteAsync(
+                subtitlePath,
+                _paths,
+                _project.ProjectId,
+                job.JobId,
+                "cleanup-export-subtitle");
+            if (!renderValidated)
+            {
+                await JobFileOperations.TryDeleteAsync(
+                    renderPartial,
+                    _paths,
+                    _project.ProjectId,
+                    job.JobId,
+                    "cleanup-invalid-export-partial");
+            }
+            if (!externalPartialReady)
+            {
+                await JobFileOperations.TryDeleteAsync(
+                    externalPartial,
+                    _paths,
+                    _project.ProjectId,
+                    job.JobId,
+                    "cleanup-invalid-destination-partial");
+            }
         }
     }
 

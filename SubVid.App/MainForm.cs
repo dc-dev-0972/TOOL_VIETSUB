@@ -714,6 +714,9 @@ public sealed class MainForm : Form
                 case "job:cancel":
                     await ChangeJobStateAsync(document.RootElement, "cancel");
                     break;
+                case "subtitle-track:activate":
+                    await ActivateSubtitleTrackAsync(document.RootElement);
+                    break;
                 case "subtitle:import:srt":
                     QueueModalOperation(ImportSrtAsync);
                     break;
@@ -2049,6 +2052,30 @@ public sealed class MainForm : Form
             };
             PostMessage(new { type = "project:state", project = state });
             PostMessage(new { type = "subtitle:saved", operation = "timeline" });
+        }
+        catch (Exception exception)
+        {
+            HandleWorkspaceException(exception);
+        }
+    }
+
+    private async Task ActivateSubtitleTrackAsync(JsonElement message)
+    {
+        if (!TryGetRequiredString(message, "trackId", out var trackText)
+            || !Guid.TryParse(trackText, out var trackId))
+        {
+            PostWorkspaceError("SUBTITLE_TRACK_ID_INVALID", "Nguồn phụ đề không hợp lệ.");
+            return;
+        }
+
+        try
+        {
+            PostMessage(new { type = "subtitle:busy", operation = "activate-track" });
+            var state = await _workspaceCoordinator.ActivateSubtitleTrackAsync(
+                trackId,
+                _lifetimeCancellation.Token);
+            PostMessage(new { type = "project:state", project = state });
+            PostMessage(new { type = "subtitle:saved", operation = "activate-track" });
         }
         catch (Exception exception)
         {

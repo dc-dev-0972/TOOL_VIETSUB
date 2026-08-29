@@ -59,16 +59,15 @@ public static class LocalLanguageCodes
 
     public static string? ResolveProjectSource(ProjectManifest project)
     {
-        var configured = NormalizeSource(project.SourceLanguageCode);
-        if (configured is not null)
-        {
-            return configured;
-        }
-
-        return project.SubtitleTracks
-            .LastOrDefault(track => track.Cues.Count > 0) is { } track
+        var trackLanguage = SubtitleTrackResolver.EnsureActive(project) is { Cues.Count: > 0 } track
             ? NormalizeSource(track.LanguageCode)
             : null;
+        if (trackLanguage is "en" or "zh")
+        {
+            return trackLanguage;
+        }
+
+        return NormalizeSource(project.SourceLanguageCode);
     }
 }
 
@@ -274,7 +273,9 @@ public sealed record VoiceSynthesisRequest(
     string OutputPath,
     string VoiceId = LocalVoiceCatalog.DefaultVoiceId,
     int Speed = 0,
-    VoiceProviderCheckpoint? ProviderCheckpoint = null);
+    VoiceProviderCheckpoint? ProviderCheckpoint = null,
+    string? PhraseId = null,
+    IReadOnlyList<Guid>? CueIds = null);
 
 public sealed record VoiceProviderCheckpoint(
     string? RequestId,
@@ -298,7 +299,13 @@ public interface IIncrementalVoiceSynthesizer : IVoiceSynthesizer
         CancellationToken cancellationToken);
 }
 
-public sealed class PiperLocalVoiceSynthesizer : ILocalVoiceSynthesizer
+internal sealed record LocalVoiceWorkerEvent(
+    string Type,
+    int? Index = null,
+    int? Written = null,
+    int? Total = null);
+
+public sealed class PiperLocalVoiceSynthesizer : ILocalVoiceSynthesizer, IIncrementalVoiceSynthesizer
 {
     public const string ModelId = "piper-vi-vais1000-medium";
     public static readonly string ModelRelativePath = Path.Combine("piper", "vi_VN-vais1000-medium.onnx");
@@ -320,6 +327,12 @@ public sealed class PiperLocalVoiceSynthesizer : ILocalVoiceSynthesizer
 
     public async Task SynthesizeAsync(
         IReadOnlyList<VoiceSynthesisRequest> items,
+        CancellationToken cancellationToken) =>
+        await SynthesizeIncrementallyAsync(items, _ => ValueTask.CompletedTask, cancellationToken);
+
+    public async Task SynthesizeIncrementallyAsync(
+        IReadOnlyList<VoiceSynthesisRequest> items,
+        Func<VoiceSynthesisRequest, ValueTask> onCompleted,
         CancellationToken cancellationToken)
     {
         if (items.Count == 0)
@@ -327,7 +340,9 @@ public sealed class PiperLocalVoiceSynthesizer : ILocalVoiceSynthesizer
             return;
         }
 
-        var response = await _worker.RunAsync<PiperWorkerResponse>(
+        var completed = new bool[items.Count];
+        var workerCompleted = false;
+        await _worker.RunStreamingAsync<LocalVoiceWorkerEvent>(
             _runtime.RequirePython(),
             _runtime.RequireWorker("piper_worker.py"),
             new
@@ -336,23 +351,47 @@ public sealed class PiperLocalVoiceSynthesizer : ILocalVoiceSynthesizer
                 configPath = _models.RequireFile(ModelId, ConfigRelativePath),
                 volume = 1.0,
                 lengthScale = 1.0,
-                items = items.Select(item => new { item.Text, item.OutputPath }).ToArray(),
+                streamEvents = true,
+                items = items.Select((item, index) => new { index, item.Text, item.OutputPath }).ToArray(),
+            },
+            async (workerEvent, _) =>
+            {
+                if (string.Equals(workerEvent.Type, "item_completed", StringComparison.Ordinal))
+                {
+                    var index = workerEvent.Index
+                        ?? throw InvalidWorkerResult("Piper không trả về vị trí câu đã hoàn thành.");
+                    if (index < 0 || index >= items.Count || completed[index])
+                    {
+                        throw InvalidWorkerResult("Piper trả về vị trí câu không hợp lệ hoặc bị lặp.");
+                    }
+
+                    var item = items[index];
+                    if (!File.Exists(item.OutputPath) || new FileInfo(item.OutputPath).Length <= 44)
+                    {
+                        throw InvalidWorkerResult("Piper tạo file giọng đọc không hợp lệ.");
+                    }
+
+                    completed[index] = true;
+                    await onCompleted(item);
+                }
+                else if (string.Equals(workerEvent.Type, "completed", StringComparison.Ordinal))
+                {
+                    workerCompleted = true;
+                }
             },
             TimeSpan.FromMinutes(10),
             cancellationToken);
-        if (response.Written.Count != items.Count
-            || items.Any(item => !File.Exists(item.OutputPath) || new FileInfo(item.OutputPath).Length <= 44))
+        if (!workerCompleted || completed.Any(value => !value))
         {
-            throw new LocalModelException(
-                "VOICE_RESULT_INVALID",
-                "Piper không tạo đủ file giọng đọc.");
+            throw InvalidWorkerResult("Piper không tạo đủ file giọng đọc.");
         }
     }
 
-    private sealed record PiperWorkerResponse(IReadOnlyList<string> Written);
+    private static LocalModelException InvalidWorkerResult(string message) =>
+        new("VOICE_RESULT_INVALID", message);
 }
 
-public sealed class VieNeuLocalVoiceSynthesizer : ILocalVoiceSynthesizer
+public sealed class VieNeuLocalVoiceSynthesizer : ILocalVoiceSynthesizer, IIncrementalVoiceSynthesizer
 {
     private readonly AppPaths _paths;
     private readonly LocalWorkerProcess _worker;
@@ -382,6 +421,25 @@ public sealed class VieNeuLocalVoiceSynthesizer : ILocalVoiceSynthesizer
                         HuggingFaceCacheRoot,
                         "*",
                         SearchOption.AllDirectories).Any();
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+    }
+
+    public bool HasExistingModel
+    {
+        get
+        {
+            try
+            {
+                return File.Exists(ReadyMarkerPath)
+                    || (Directory.Exists(HuggingFaceCacheRoot)
+                        && Directory.EnumerateDirectories(HuggingFaceCacheRoot, "*", SearchOption.AllDirectories)
+                            .Select(Path.GetFileName)
+                            .Any(name => name?.Contains("VieNeu", StringComparison.OrdinalIgnoreCase) == true));
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -420,6 +478,12 @@ public sealed class VieNeuLocalVoiceSynthesizer : ILocalVoiceSynthesizer
 
     public async Task SynthesizeAsync(
         IReadOnlyList<VoiceSynthesisRequest> items,
+        CancellationToken cancellationToken) =>
+        await SynthesizeIncrementallyAsync(items, _ => ValueTask.CompletedTask, cancellationToken);
+
+    public async Task SynthesizeIncrementallyAsync(
+        IReadOnlyList<VoiceSynthesisRequest> items,
+        Func<VoiceSynthesisRequest, ValueTask> onCompleted,
         CancellationToken cancellationToken)
     {
         if (items.Count == 0)
@@ -433,13 +497,58 @@ public sealed class VieNeuLocalVoiceSynthesizer : ILocalVoiceSynthesizer
         }
 
         await EnsureReadyAsync(cancellationToken);
-        var response = await RunWorkerAsync(items, prepareOnly: false, cancellationToken);
-        if (response.Written.Count != items.Count
-            || items.Any(item => !File.Exists(item.OutputPath) || new FileInfo(item.OutputPath).Length <= 44))
+        var completed = new bool[items.Count];
+        var workerCompleted = false;
+        await _worker.RunStreamingAsync<LocalVoiceWorkerEvent>(
+            _runtime.RequireVieNeuPython(),
+            _runtime.RequireWorker("vieneu_worker.py"),
+            new
+            {
+                prepareOnly = false,
+                streamEvents = true,
+                mode = "v3turbo",
+                backend = "onnx",
+                precision = "int8",
+                items = items.Select((item, index) => new
+                {
+                    index,
+                    item.Text,
+                    item.OutputPath,
+                    voice = LocalVoiceCatalog.Resolve(item.VoiceId).ProviderVoiceId,
+                }).ToArray(),
+            },
+            async (workerEvent, _) =>
+            {
+                if (string.Equals(workerEvent.Type, "item_completed", StringComparison.Ordinal))
+                {
+                    var index = workerEvent.Index
+                        ?? throw InvalidWorkerResult("VieNeu không trả về vị trí câu đã hoàn thành.");
+                    if (index < 0 || index >= items.Count || completed[index])
+                    {
+                        throw InvalidWorkerResult("VieNeu trả về vị trí câu không hợp lệ hoặc bị lặp.");
+                    }
+
+                    var item = items[index];
+                    if (!File.Exists(item.OutputPath) || new FileInfo(item.OutputPath).Length <= 44)
+                    {
+                        throw InvalidWorkerResult("VieNeu tạo file giọng đọc không hợp lệ.");
+                    }
+
+                    completed[index] = true;
+                    await onCompleted(item);
+                }
+                else if (string.Equals(workerEvent.Type, "completed", StringComparison.Ordinal))
+                {
+                    workerCompleted = true;
+                }
+            },
+            TimeSpan.FromMinutes(15),
+            cancellationToken,
+            CreateWorkerEnvironment(),
+            _paths.AiTempDirectory);
+        if (!workerCompleted || completed.Any(value => !value))
         {
-            throw new LocalModelException(
-                "VOICE_RESULT_INVALID",
-                "VieNeu không tạo đủ file giọng đọc.");
+            throw InvalidWorkerResult("VieNeu không tạo đủ file giọng đọc.");
         }
     }
 
@@ -453,6 +562,7 @@ public sealed class VieNeuLocalVoiceSynthesizer : ILocalVoiceSynthesizer
             new
             {
                 prepareOnly,
+                streamEvents = false,
                 mode = "v3turbo",
                 backend = "onnx",
                 precision = "int8",
@@ -465,15 +575,21 @@ public sealed class VieNeuLocalVoiceSynthesizer : ILocalVoiceSynthesizer
             },
             TimeSpan.FromMinutes(60),
             cancellationToken,
-            new Dictionary<string, string>
-            {
-                ["HF_HOME"] = HuggingFaceCacheRoot,
-                ["HF_HUB_DISABLE_TELEMETRY"] = "1",
-                ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1",
-                ["TEMP"] = _paths.AiTempDirectory,
-                ["TMP"] = _paths.AiTempDirectory,
-            },
+            CreateWorkerEnvironment(),
             _paths.AiTempDirectory);
+
+    private IReadOnlyDictionary<string, string> CreateWorkerEnvironment() =>
+        new Dictionary<string, string>
+        {
+            ["HF_HOME"] = HuggingFaceCacheRoot,
+            ["HF_HUB_DISABLE_TELEMETRY"] = "1",
+            ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1",
+            ["TEMP"] = _paths.AiTempDirectory,
+            ["TMP"] = _paths.AiTempDirectory,
+        };
+
+    private static LocalModelException InvalidWorkerResult(string message) =>
+        new("VOICE_RESULT_INVALID", message);
 
     private string ModelRoot => _paths.GetModelPath("vieneu", "v3-turbo");
 
@@ -537,21 +653,31 @@ public sealed class CompositeLocalVoiceSynthesizer : ILocalVoiceSynthesizer, IIn
         }
 
         // Chạy tuần tự để tránh giữ đồng thời hai model giọng trong RAM.
-        await _piper.SynthesizeAsync(piperItems, cancellationToken);
-        foreach (var item in piperItems)
-        {
-            await onCompleted(item);
-        }
-
-        await _vieNeu.SynthesizeAsync(vieNeuItems, cancellationToken);
-        foreach (var item in vieNeuItems)
-        {
-            await onCompleted(item);
-        }
+        await SynthesizeEngineIncrementallyAsync(_piper, piperItems, onCompleted, cancellationToken);
+        await SynthesizeEngineIncrementallyAsync(_vieNeu, vieNeuItems, onCompleted, cancellationToken);
 
         if (_fpt is not null)
         {
             await _fpt.SynthesizeIncrementallyAsync(fptItems, onCompleted, cancellationToken);
+        }
+    }
+
+    private static async Task SynthesizeEngineIncrementallyAsync(
+        ILocalVoiceSynthesizer synthesizer,
+        IReadOnlyList<VoiceSynthesisRequest> items,
+        Func<VoiceSynthesisRequest, ValueTask> onCompleted,
+        CancellationToken cancellationToken)
+    {
+        if (synthesizer is IIncrementalVoiceSynthesizer incremental)
+        {
+            await incremental.SynthesizeIncrementallyAsync(items, onCompleted, cancellationToken);
+            return;
+        }
+
+        await synthesizer.SynthesizeAsync(items, cancellationToken);
+        foreach (var item in items)
+        {
+            await onCompleted(item);
         }
     }
 }

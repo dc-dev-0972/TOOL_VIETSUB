@@ -14,7 +14,7 @@ public static class ProjectStates
 
 public sealed class ProjectManifest
 {
-    public int SchemaVersion { get; set; } = 1;
+    public int SchemaVersion { get; set; } = 2;
 
     public Guid ProjectId { get; set; }
 
@@ -45,7 +45,23 @@ public sealed class ProjectManifest
 
     public List<LocalMediaReference> AudioTracks { get; set; } = [];
 
+    [JsonIgnore]
     public List<SubtitleDocument> SubtitleTracks { get; set; } = [];
+
+    public Guid? ActiveSubtitleTrackId { get; set; }
+
+    // Subtitle data is persisted in project.db. This write-only compatibility
+    // bridge lets schema-v1 manifests migrate their embedded subtitleTracks on
+    // first open without continuing to rewrite thousands of cues in project.json.
+    [JsonPropertyName("subtitleTracks")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<SubtitleDocument>? LegacySubtitleTracks
+    {
+        get => null;
+        set => SubtitleTracks = value ?? [];
+    }
+
+    public List<VoicePhraseBoundaryOverride> VoicePhraseBoundaries { get; set; } = [];
 
     public ProjectSettings Settings { get; set; } = new();
 
@@ -68,7 +84,11 @@ public sealed class ProjectSettings
 
     public double OcrCropTopRatio { get; set; } = 0.60;
 
+    public OcrRegionSettings? OcrRegion { get; set; }
+
     public int OcrSampleIntervalMilliseconds { get; set; } = 500;
+
+    public string OcrProcessingProfile { get; set; } = OcrProcessingProfiles.Balanced;
 
     public string TranslationTarget { get; set; } = "vi";
 
@@ -94,6 +114,22 @@ public sealed class ProjectSettings
 
     public int VoiceSpeed { get; set; }
 
+    public double VoiceTimelinePreferredTempo { get; set; } = 1.12;
+
+    public double VoiceTimelineMaximumTempo { get; set; } = 1.20;
+
+    public int VoiceTimelineMaximumBorrowMilliseconds { get; set; } = 600;
+
+    public int VoiceTimelineMinimumGapMilliseconds { get; set; } = 90;
+
+    public bool VoiceTrimSilenceEnabled { get; set; } = true;
+
+    public int VoicePhraseGapMilliseconds { get; set; } = 500;
+
+    public double VoicePhraseMaximumDurationSeconds { get; set; } = 8;
+
+    public bool VoicePhraseSynthesisEnabled { get; set; } = true;
+
     public Dictionary<string, string> SpeakerVoiceIds { get; set; } =
         new(StringComparer.OrdinalIgnoreCase);
 
@@ -104,6 +140,22 @@ public sealed class ProjectSettings
     public bool VietnameseVoiceEnabled { get; set; } = true;
 
     public double VietnameseVoiceVolumePercent { get; set; } = 100;
+
+    public bool BackgroundMusicEnabled { get; set; }
+
+    public double BackgroundMusicVolumePercent { get; set; } = 20;
+
+    public bool BackgroundMusicLoopEnabled { get; set; } = true;
+
+    public double BackgroundMusicStartSeconds { get; set; }
+
+    public double BackgroundMusicTrimStartSeconds { get; set; }
+
+    public double BackgroundMusicFadeInSeconds { get; set; } = 1;
+
+    public double BackgroundMusicFadeOutSeconds { get; set; } = 2;
+
+    public bool BackgroundMusicDuckingEnabled { get; set; } = true;
 
     public bool VietnameseSubtitlesEnabled { get; set; } = true;
 
@@ -347,6 +399,10 @@ public sealed class LocalMediaReference
 
     public Guid? CueId { get; set; }
 
+    public List<Guid> CueIds { get; set; } = [];
+
+    public string? VoicePhraseId { get; set; }
+
     public string Role { get; set; } = "SOURCE_VIDEO";
 
     public string ImportMode { get; set; } = "LINK";
@@ -362,6 +418,14 @@ public sealed class LocalMediaReference
     public string Sha256 { get; set; } = string.Empty;
 
     public string? ContentFingerprint { get; set; }
+
+    public Guid? SourceSubtitleTrackId { get; set; }
+
+    public int? SourceSubtitleTrackRevision { get; set; }
+
+    public string? ArtifactStatus { get; set; }
+
+    public bool IsStale { get; set; }
 
     public DateTime SourceLastWriteAtUtc { get; set; }
 
@@ -405,6 +469,14 @@ public sealed class SubtitleDocument
 {
     public Guid TrackId { get; set; } = Guid.NewGuid();
 
+    public string DisplayName { get; set; } = string.Empty;
+
+    public int Revision { get; set; } = 1;
+
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+
     public string LanguageCode { get; set; } = "vi";
 
     public string Source { get; set; } = "TRANSCRIPTION";
@@ -445,6 +517,106 @@ public sealed class SubtitleCue
     public bool OriginalLocked { get; set; }
 
     public bool TranslationLocked { get; set; }
+
+    public VoiceTimingAnalysis? VoiceTiming { get; set; }
+}
+
+public sealed class OcrRegionSettings
+{
+    public double X { get; set; }
+
+    public double Y { get; set; } = 0.60;
+
+    public double Width { get; set; } = 1;
+
+    public double Height { get; set; } = 0.40;
+}
+
+public static class VoicePhraseBoundaryModes
+{
+    public const string Auto = "AUTO";
+    public const string Join = "JOIN";
+    public const string Break = "BREAK";
+
+    public static string Normalize(string? mode) => mode?.Trim().ToUpperInvariant() switch
+    {
+        Join => Join,
+        Break => Break,
+        _ => Auto,
+    };
+}
+
+public sealed class VoicePhraseBoundaryOverride
+{
+    public Guid PreviousCueId { get; set; }
+
+    public Guid NextCueId { get; set; }
+
+    public string Mode { get; set; } = VoicePhraseBoundaryModes.Break;
+}
+
+public static class VoiceTimingStatuses
+{
+    public const string Natural = "NATURAL";
+    public const string Padded = "PADDED";
+    public const string GapFitted = "GAP_FITTED";
+    public const string Compressed = "COMPRESSED";
+    public const string ReviewRequired = "REVIEW_REQUIRED";
+    public const string Invalid = "INVALID";
+}
+
+public static class VoiceTimingSeverities
+{
+    public const string Info = "INFO";
+    public const string Warning = "WARNING";
+    public const string Error = "ERROR";
+}
+
+public sealed record class VoiceTimingAnalysis
+{
+    public double RawDurationSeconds { get; set; }
+
+    public double SourceDurationSeconds { get; set; }
+
+    public double TargetDurationSeconds { get; set; }
+
+    public double EffectiveWindowSeconds { get; set; }
+
+    public double RenderDurationSeconds { get; set; }
+
+    public double LeadingSilenceSeconds { get; set; }
+
+    public double TrailingSilenceSeconds { get; set; }
+
+    public double TrimStartSeconds { get; set; }
+
+    public double TrimEndSeconds { get; set; }
+
+    public double BorrowedGapSeconds { get; set; }
+
+    public double RequiredTempo { get; set; }
+
+    public double? AppliedTempo { get; set; }
+
+    public double PaddingSeconds { get; set; }
+
+    public int BaseTtsSpeed { get; set; }
+
+    public int AppliedTtsSpeed { get; set; }
+
+    public string? PhraseId { get; set; }
+
+    public string ResolutionAction { get; set; } = "NONE";
+
+    public string Status { get; set; } = VoiceTimingStatuses.Invalid;
+
+    public string Severity { get; set; } = VoiceTimingSeverities.Error;
+
+    public string Message { get; set; } = string.Empty;
+
+    public int? SuggestedMaximumCharacters { get; set; }
+
+    public DateTime AnalyzedAtUtc { get; set; } = DateTime.UtcNow;
 }
 
 [JsonConverter(typeof(LocalJobStatusJsonConverter))]
@@ -466,6 +638,8 @@ public sealed class LocalJob
 {
     public Guid JobId { get; set; } = Guid.NewGuid();
 
+    public Guid ProjectId { get; set; }
+
     public string JobType { get; set; } = "FULL_PIPELINE";
 
     public LocalJobStatus Status { get; set; } = LocalJobStatus.Pending;
@@ -478,9 +652,15 @@ public sealed class LocalJob
 
     public string? CurrentStep { get; set; }
 
+    public string? ProgressMessage { get; set; }
+
     public string? ErrorCode { get; set; }
 
     public string? ErrorMessage { get; set; }
+
+    public Guid? InputSubtitleTrackId { get; set; }
+
+    public int? InputSubtitleTrackRevision { get; set; }
 
     public Guid? QuotaReservationId { get; set; }
 
@@ -507,6 +687,82 @@ public sealed class LocalJob
     public TranslationJobMetrics? TranslationMetrics { get; set; }
 
     public VoiceSynthesisJobMetrics? VoiceMetrics { get; set; }
+
+    public RecognitionJobMetrics? RecognitionMetrics { get; set; }
+
+    public List<CloudUsageSettlement> CloudSettlements { get; set; } = [];
+}
+
+public sealed class RecognitionJobMetrics
+{
+    public string Engine { get; set; } = string.Empty;
+
+    public double MediaDurationSeconds { get; set; }
+
+    public double ElapsedSeconds { get; set; }
+
+    public double RealtimeFactor { get; set; }
+
+    public int ReusedFrames { get; set; }
+
+    public int ProcessedFrames { get; set; }
+
+    public int RecognizedFrames { get; set; }
+
+    public int EffectiveSampleIntervalMilliseconds { get; set; }
+
+    public string ProcessingProfile { get; set; } = string.Empty;
+
+    public double FrameExtractionSeconds { get; set; }
+
+    public double ChangeDetectionSeconds { get; set; }
+
+    public double OcrInferenceSeconds { get; set; }
+
+    public double AverageOcrMilliseconds { get; set; }
+
+    public int DirectRecognitionFrames { get; set; }
+
+    public int FullDetectionFrames { get; set; }
+}
+
+public sealed class CloudUsageSettlement
+{
+    public Guid RequestId { get; set; } = Guid.NewGuid();
+
+    public Guid? ReservationId { get; set; }
+
+    public string ProviderCode { get; set; } = string.Empty;
+
+    public string ModelId { get; set; } = string.Empty;
+
+    public string UnitCode { get; set; } = "LLM_TOKEN";
+
+    public string Status { get; set; } = "AUTHORIZING";
+
+    public long EstimatedInputUnits { get; set; }
+
+    public long EstimatedOutputUnits { get; set; }
+
+    public long ActualInputUnits { get; set; }
+
+    public long ActualOutputUnits { get; set; }
+
+    public long CachedInputUnits { get; set; }
+
+    public int ApiRequests { get; set; }
+
+    public int RetryRequests { get; set; }
+
+    public bool UsageWasEstimated { get; set; }
+
+    public DateTime? ExpiresAtUtc { get; set; }
+
+    public string? ErrorMessage { get; set; }
+
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 }
 
 public sealed class VoiceSynthesisJobMetrics
@@ -524,6 +780,16 @@ public sealed class VoiceSynthesisJobMetrics
     public int CompletedCues { get; set; }
 
     public int TotalCues { get; set; }
+
+    public int TimingWarningCues { get; set; }
+
+    public double ElapsedSeconds { get; set; }
+
+    public double SynthesisSeconds { get; set; }
+
+    public double PersistenceSeconds { get; set; }
+
+    public double AverageMillisecondsPerCue { get; set; }
 }
 
 public sealed class TranslationJobMetrics

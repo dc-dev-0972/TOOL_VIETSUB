@@ -28,6 +28,8 @@ public sealed class DownloadServicePreflightTests
             new FailingProvisioningService(),
             new TestFileService(directory.Path),
             settings,
+            new NoOpBilibiliService(),
+            new BilibiliDownloader.Application.Services.QualitySelectionService(),
             NullLogger<DownloadService>.Instance);
         var request = CreateRequest(directory.Path);
 
@@ -68,7 +70,7 @@ public sealed class DownloadServicePreflightTests
         public int Calls { get; private set; }
 
         public Task<long> DownloadFileAsync(
-            string url,
+            IReadOnlyList<string> urls,
             string destinationPath,
             long maximumFileSize,
             int maximumRetries,
@@ -79,6 +81,12 @@ public sealed class DownloadServicePreflightTests
             Calls++;
             return Task.FromResult(0L);
         }
+    }
+
+    private sealed class NoOpBilibiliService : IBilibiliService
+    {
+        public Task<BilibiliVideoDto> AnalyzeAsync(string url, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
     }
 
     private sealed class FailingProvisioningService : IFFmpegProvisioningService
@@ -99,7 +107,9 @@ public sealed class DownloadServicePreflightTests
             string videoPath,
             string audioPath,
             string outputPath,
-            CancellationToken cancellationToken) => Task.FromResult(outputPath);
+            CancellationToken cancellationToken,
+            TimeSpan? duration = null,
+            IProgress<double>? progress = null) => Task.FromResult(outputPath);
 
         public Task<(bool IsValid, string Message)> ValidateAsync(
             string? configuredPath,

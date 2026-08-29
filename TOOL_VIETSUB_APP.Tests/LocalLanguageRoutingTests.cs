@@ -45,4 +45,27 @@ public sealed class LocalLanguageRoutingTests
 
         Assert.Equal("zh", LocalLanguageCodes.ResolveProjectSource(project));
     }
+
+    [Fact]
+    public void ResolveProjectSource_UsesActiveTrackLanguageInMultiTrackProject()
+    {
+        var englishTrack = new SubtitleDocument
+        {
+            LanguageCode = "en",
+            Cues = [new SubtitleCue { OriginalText = "Hello" }],
+        };
+        var chineseTrack = new SubtitleDocument
+        {
+            LanguageCode = "zh",
+            Cues = [new SubtitleCue { OriginalText = "你好" }],
+        };
+        var project = new ProjectManifest
+        {
+            SourceLanguageCode = "zh",
+            ActiveSubtitleTrackId = englishTrack.TrackId,
+            SubtitleTracks = [chineseTrack, englishTrack],
+        };
+
+        Assert.Equal("en", LocalLanguageCodes.ResolveProjectSource(project));
+    }
 }

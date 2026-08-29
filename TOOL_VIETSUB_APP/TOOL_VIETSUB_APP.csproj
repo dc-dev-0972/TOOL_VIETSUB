@@ -1,8 +1,16 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
+  <Import Project="..\build\Version.props" />
+
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>TOOL_VIETSUB_APP</RootNamespace>
+    <AssemblyName>TOOL_VIETSUB_APP</AssemblyName>
+    <AssemblyTitle>TOOL VIETSUB</AssemblyTitle>
+    <Product>TOOL VIETSUB</Product>
+    <Company>TOOL VIETSUB</Company>
+    <ApplicationIcon>Assets\subvid.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -11,6 +19,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Content Include="Assets\subvid-logo.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\subvid-icon.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.11" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4129.50" />
     <PackageReference Include="Whisper.net" Version="1.9.1" />
     <PackageReference Include="Whisper.net.Runtime" Version="1.9.1" />
@@ -26,6 +40,16 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <TargetPath>workers\%(Filename)%(Extension)</TargetPath>
     </Content>
+    <Content Include="$(UpdatePublicKeyPath)"
+             Link="update-public-key.pem"
+             Condition="'$(UpdatePublicKeyPath)' != '' and Exists('$(UpdatePublicKeyPath)')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="TOOL_VIETSUB_APP.Tests" />
   </ItemGroup>
 
   <!-- WebView2 ships WPF and WinForms references together. This app only uses

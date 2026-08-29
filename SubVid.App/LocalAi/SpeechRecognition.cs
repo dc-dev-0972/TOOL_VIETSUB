@@ -18,18 +18,22 @@ public interface ILocalSpeechRecognizer
         CancellationToken cancellationToken);
 }
 
-public sealed class WhisperLocalSpeechRecognizer : ILocalSpeechRecognizer
+public sealed class WhisperLocalSpeechRecognizer : ILocalSpeechRecognizer, IDisposable
 {
     public const string ModelId = "whisper-base-multilingual";
     public static readonly string ModelRelativePath = Path.Combine("whisper", "ggml-base.bin");
 
     private readonly LocalModelManager _models;
     private readonly int _threads;
+    private readonly SemaphoreSlim _recognitionSlot = new(1, 1);
+    private WhisperFactory? _factory;
+    private string? _factoryModelPath;
+    private bool _disposed;
 
     public WhisperLocalSpeechRecognizer(LocalModelManager models, int? threads = null)
     {
         _models = models;
-        _threads = Math.Clamp(threads ?? Environment.ProcessorCount / 2, 2, 8);
+        _threads = Math.Clamp(threads ?? Environment.ProcessorCount / 2, 2, 16);
     }
 
     public async IAsyncEnumerable<SpeechRecognitionSegment> RecognizeAsync(
@@ -45,56 +49,80 @@ public sealed class WhisperLocalSpeechRecognizer : ILocalSpeechRecognizer
                 "Audio nhận dạng không tồn tại hoặc không hợp lệ.");
         }
 
-        var modelPath = _models.RequireFile(ModelId, ModelRelativePath);
-        await using var enumerator = RecognizeCoreAsync(
-            modelPath,
-            wave.FullName,
-            LocalLanguageCodes.NormalizeSource(languageCode),
-            _threads,
-            cancellationToken).GetAsyncEnumerator(cancellationToken);
-        while (true)
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        await _recognitionSlot.WaitAsync(cancellationToken);
+        try
         {
-            SpeechRecognitionSegment current;
-            try
+            var factory = GetOrCreateFactory();
+            await using var enumerator = RecognizeCoreAsync(
+                factory,
+                wave.FullName,
+                LocalLanguageCodes.NormalizeSource(languageCode),
+                _threads,
+                cancellationToken).GetAsyncEnumerator(cancellationToken);
+            while (true)
             {
-                if (!await enumerator.MoveNextAsync())
+                SpeechRecognitionSegment current;
+                try
                 {
-                    break;
+                    if (!await enumerator.MoveNextAsync())
+                    {
+                        break;
+                    }
+
+                    current = enumerator.Current;
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (LocalModelException)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    throw new LocalModelException(
+                        "SPEECH_RECOGNITION_FAILED",
+                        "Không thể nhận dạng audio bằng Whisper local.",
+                        exception);
                 }
 
-                current = enumerator.Current;
+                yield return current;
             }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (LocalModelException)
-            {
-                throw;
-            }
-            catch (Exception exception)
-            {
-                throw new LocalModelException(
-                    "SPEECH_RECOGNITION_FAILED",
-                    "Không thể nhận dạng audio bằng Whisper local.",
-                    exception);
-            }
-
-            yield return current;
+        }
+        finally
+        {
+            _recognitionSlot.Release();
         }
     }
 
+    private WhisperFactory GetOrCreateFactory()
+    {
+        var modelPath = _models.RequireFile(ModelId, ModelRelativePath);
+        if (_factory is not null
+            && string.Equals(_factoryModelPath, modelPath, StringComparison.OrdinalIgnoreCase))
+        {
+            return _factory;
+        }
+
+        _factory?.Dispose();
+        _factory = WhisperFactory.FromPath(modelPath, new WhisperFactoryOptions
+        {
+            // The installed native runtime is currently the CPU backend.
+            UseGpu = false,
+        });
+        _factoryModelPath = modelPath;
+        return _factory;
+    }
+
     private static async IAsyncEnumerable<SpeechRecognitionSegment> RecognizeCoreAsync(
-        string modelPath,
+        WhisperFactory factory,
         string wavePath,
         string? languageCode,
         int threads,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        using var factory = WhisperFactory.FromPath(modelPath, new WhisperFactoryOptions
-        {
-            UseGpu = false,
-        });
         var builder = factory.CreateBuilder()
             .WithThreads(threads)
             .WithProbabilities();
@@ -133,5 +161,17 @@ public sealed class WhisperLocalSpeechRecognizer : ILocalSpeechRecognizer
                 string.IsNullOrWhiteSpace(segment.Language) ? "und" : segment.Language.Trim().ToLowerInvariant(),
                 Math.Clamp(segment.Probability, 0, 1));
         }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _factory?.Dispose();
+        _recognitionSlot.Dispose();
+        _disposed = true;
     }
 }

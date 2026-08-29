@@ -8,8 +8,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="@(isLandingPage ? "#fdfcf9" : "#070b13")" />
-    <meta name="description" content="@(isLandingPage ? "EzmaxSub giúp tạo phụ đề, dịch theo ngữ cảnh và lồng tiếng AI cho video." : "Trung tâm quản trị TOOL VIETSUB Server")" />
-    <title>@pageTitle@(isLandingPage ? " | EZMAXSOFT" : " · TOOL VIETSUB SERVER")</title>
+    <meta name="description" content="@(isLandingPage ? "SUBVID giúp tạo phụ đề, dịch theo ngữ cảnh và lồng tiếng AI cho video." : "Trung tâm quản trị TOOL VIETSUB Server")" />
+    <title>@pageTitle@(isLandingPage ? " | SUBVID" : " · TOOL VIETSUB SERVER")</title>
+    <link rel="icon" type="image/png" href="~/images/favicon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -28,6 +29,7 @@
                 @if (User.Identity?.IsAuthenticated == true && User.IsInRole("ADMIN"))
                 {
                     <a asp-page="/Admin/Subscriptions">Nâng cấp tài khoản</a>
+                    <a asp-page="/Admin/Showcase">Showcase video</a>
                 }
                 <a href="/openapi/v1.json">OpenAPI</a>
             </nav>

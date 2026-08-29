@@ -6,7 +6,9 @@ public interface IFFmpegService
         string videoPath,
         string audioPath,
         string outputPath,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        TimeSpan? duration = null,
+        IProgress<double>? progress = null);
 
     Task<(bool IsValid, string Message)> ValidateAsync(string? configuredPath, CancellationToken cancellationToken);
 }

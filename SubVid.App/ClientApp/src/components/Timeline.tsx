@@ -10,15 +10,16 @@ import {
   Copy,
   Eye,
   Film,
-  Layers3,
   Link2,
   Mic2,
+  Music2,
   Pause,
   Pencil,
   Play,
   RotateCcw,
   Scissors,
   Trash2,
+  Upload,
   Volume2,
   VolumeX,
   X,
@@ -37,7 +38,7 @@ import {
   timelineThumbnailProfileVersion,
 } from '../lib/timelineThumbnails'
 import type { TimelineThumbnailSample, TimelineViewport } from '../lib/timelineThumbnails'
-import type { SubtitleSegment, VideoInfo, VoiceBoundaryMode } from '../types'
+import type { BackgroundMusicInfo, SubtitleSegment, VideoInfo, VoiceBoundaryMode } from '../types'
 import { CompactRange, IconButton } from './Ui'
 
 type TimelineProps = {
@@ -56,6 +57,15 @@ type TimelineProps = {
   voiceVolume: number
   voiceAudioAvailable: boolean
   voiceAudioStale: boolean
+  backgroundMusic: BackgroundMusicInfo | null
+  backgroundMusicEnabled: boolean
+  backgroundMusicVolume: number
+  backgroundMusicLoopEnabled: boolean
+  backgroundMusicStartSeconds: number
+  backgroundMusicTrimStartSeconds: number
+  backgroundMusicFadeInSeconds: number
+  backgroundMusicFadeOutSeconds: number
+  backgroundMusicDuckingEnabled: boolean
   selectedId: number | null
   focusRequest: {
     sequence: number
@@ -69,6 +79,18 @@ type TimelineProps = {
   onSourceVolumeChange: (volume: number) => void
   onToggleVoiceAudio: () => void
   onVoiceVolumeChange: (volume: number) => void
+  onSelectBackgroundMusic: () => void
+  onRemoveBackgroundMusic: () => void
+  onBackgroundMusicSettingsChange: (settings: {
+    enabled: boolean
+    volumePercent: number
+    loopEnabled: boolean
+    startSeconds: number
+    trimStartSeconds: number
+    fadeInSeconds: number
+    fadeOutSeconds: number
+    duckingEnabled: boolean
+  }, immediate?: boolean) => void
   onSelectSegment: (id: number) => void
   onUpdateSegment: (cueId: string, original: string, translated: string) => void
   onSplitCue: (id: number, positionSeconds: number) => void
@@ -110,6 +132,15 @@ export function Timeline({
   voiceVolume,
   voiceAudioAvailable,
   voiceAudioStale,
+  backgroundMusic,
+  backgroundMusicEnabled,
+  backgroundMusicVolume,
+  backgroundMusicLoopEnabled,
+  backgroundMusicStartSeconds,
+  backgroundMusicTrimStartSeconds,
+  backgroundMusicFadeInSeconds,
+  backgroundMusicFadeOutSeconds,
+  backgroundMusicDuckingEnabled,
   selectedId,
   focusRequest,
   busy,
@@ -120,6 +151,9 @@ export function Timeline({
   onSourceVolumeChange,
   onToggleVoiceAudio,
   onVoiceVolumeChange,
+  onSelectBackgroundMusic,
+  onRemoveBackgroundMusic,
+  onBackgroundMusicSettingsChange,
   onSelectSegment,
   onUpdateSegment,
   onSplitCue,
@@ -136,6 +170,7 @@ export function Timeline({
   const [editorPosition, setEditorPosition] = useState<EditorPosition | null>(null)
   const [editingBoundaryCueId, setEditingBoundaryCueId] = useState<string | null>(null)
   const [boundaryPosition, setBoundaryPosition] = useState<BoundaryPosition | null>(null)
+  const [musicSettingsOpen, setMusicSettingsOpen] = useState(false)
   const [playheadAnchorRatio, setPlayheadAnchorRatio] = useState(readPlayheadAnchorRatio)
   const [draggingPlayheadAnchor, setDraggingPlayheadAnchor] = useState(false)
   const [scrubbingTimeline, setScrubbingTimeline] = useState(false)
@@ -192,6 +227,31 @@ export function Timeline({
     currentTime > segment.start + 0.1 && currentTime < segment.end - 0.1) ?? null
   const sourceAudioActive = sourceAudioAvailable && sourceAudioEnabled
   const voiceAudioActive = voiceAudioAvailable && voiceAudioEnabled
+  const backgroundMusicAvailable = backgroundMusic !== null
+  const backgroundMusicActive = backgroundMusicAvailable && backgroundMusicEnabled
+  const backgroundMusicEnd = backgroundMusic
+    ? backgroundMusicLoopEnabled
+      ? duration
+      : Math.min(
+          duration,
+          backgroundMusicStartSeconds
+            + Math.max(0, backgroundMusic.durationSeconds - backgroundMusicTrimStartSeconds),
+        )
+    : backgroundMusicStartSeconds
+  const backgroundMusicSettings = {
+    enabled: backgroundMusicEnabled,
+    volumePercent: backgroundMusicVolume,
+    loopEnabled: backgroundMusicLoopEnabled,
+    startSeconds: backgroundMusicStartSeconds,
+    trimStartSeconds: backgroundMusicTrimStartSeconds,
+    fadeInSeconds: backgroundMusicFadeInSeconds,
+    fadeOutSeconds: backgroundMusicFadeOutSeconds,
+    duckingEnabled: backgroundMusicDuckingEnabled,
+  }
+  const updateBackgroundMusic = (
+    update: Partial<typeof backgroundMusicSettings>,
+    immediate = false,
+  ) => onBackgroundMusicSettingsChange({ ...backgroundMusicSettings, ...update }, immediate)
   const importantTimelineIds = useMemo(() => new Set([
     ...(selectedId === null ? [] : [selectedId]),
     ...(editingSegmentId === null ? [] : [editingSegmentId]),
@@ -647,6 +707,7 @@ export function Timeline({
   }, [playheadAnchorRatio])
 
   useEffect(() => {
+    const ownerWindow = timelineCanvasRef.current?.ownerDocument.defaultView ?? window
     const releasePointerInteraction = () => {
       if (timelineInteractionModeRef.current === 'DRAGGING_ANCHOR') {
         finishPlayheadAnchorDrag()
@@ -665,13 +726,13 @@ export function Timeline({
         finishTimelineScrub()
       }
     }
-    window.addEventListener('pointerup', releasePointerInteraction)
-    window.addEventListener('pointercancel', releasePointerInteraction)
-    window.addEventListener('blur', releaseOnBlur)
+    ownerWindow.addEventListener('pointerup', releasePointerInteraction)
+    ownerWindow.addEventListener('pointercancel', releasePointerInteraction)
+    ownerWindow.addEventListener('blur', releaseOnBlur)
     return () => {
-      window.removeEventListener('pointerup', releasePointerInteraction)
-      window.removeEventListener('pointercancel', releasePointerInteraction)
-      window.removeEventListener('blur', releaseOnBlur)
+      ownerWindow.removeEventListener('pointerup', releasePointerInteraction)
+      ownerWindow.removeEventListener('pointercancel', releasePointerInteraction)
+      ownerWindow.removeEventListener('blur', releaseOnBlur)
     }
   }, [finishPlayheadAnchorDrag, finishTimelineScrub, scheduleTimelineScrubFinish])
 
@@ -795,32 +856,35 @@ export function Timeline({
 
   useEffect(() => {
     if (editingSegmentId === null) return
+    const ownerWindow = editingAnchorRef.current?.ownerDocument.defaultView ?? window
     const updatePosition = () => {
       if (editingAnchorRef.current) {
         setEditorPosition(getEditorPosition(editingAnchorRef.current))
       }
     }
-    window.addEventListener('resize', updatePosition)
-    window.addEventListener('scroll', updatePosition, true)
+    ownerWindow.addEventListener('resize', updatePosition)
+    ownerWindow.addEventListener('scroll', updatePosition, true)
     return () => {
-      window.removeEventListener('resize', updatePosition)
-      window.removeEventListener('scroll', updatePosition, true)
+      ownerWindow.removeEventListener('resize', updatePosition)
+      ownerWindow.removeEventListener('scroll', updatePosition, true)
     }
   }, [editingSegmentId])
 
   useEffect(() => {
     if (editingSegmentId === null) return
+    const ownerDocument = editingAnchorRef.current?.ownerDocument ?? document
+    const OwnerNode = ownerDocument.defaultView?.Node ?? Node
     const saveWhenClickingOutside = (event: PointerEvent) => {
       const target = event.target
-      if (!(target instanceof Node)
+      if (!(target instanceof OwnerNode)
         || editorRef.current?.contains(target)
         || editingAnchorRef.current?.contains(target)) {
         return
       }
       saveEditor()
     }
-    document.addEventListener('pointerdown', saveWhenClickingOutside, true)
-    return () => document.removeEventListener('pointerdown', saveWhenClickingOutside, true)
+    ownerDocument.addEventListener('pointerdown', saveWhenClickingOutside, true)
+    return () => ownerDocument.removeEventListener('pointerdown', saveWhenClickingOutside, true)
   }, [editingSegmentId, saveEditor])
 
   useEffect(() => {
@@ -829,6 +893,9 @@ export function Timeline({
 
   useEffect(() => {
     if (editingBoundaryCueId === null) return
+    const ownerDocument = boundaryAnchorRef.current?.ownerDocument ?? document
+    const ownerWindow = ownerDocument.defaultView ?? window
+    const OwnerNode = ownerWindow.Node
     const updatePosition = () => {
       if (boundaryAnchorRef.current) {
         setBoundaryPosition(getBoundaryPosition(boundaryAnchorRef.current))
@@ -836,20 +903,20 @@ export function Timeline({
     }
     const closeWhenClickingOutside = (event: PointerEvent) => {
       const target = event.target
-      if (!(target instanceof Node)
+      if (!(target instanceof OwnerNode)
         || boundaryMenuRef.current?.contains(target)
         || boundaryAnchorRef.current?.contains(target)) {
         return
       }
       closeBoundaryMenu()
     }
-    window.addEventListener('resize', updatePosition)
-    window.addEventListener('scroll', updatePosition, true)
-    document.addEventListener('pointerdown', closeWhenClickingOutside, true)
+    ownerWindow.addEventListener('resize', updatePosition)
+    ownerWindow.addEventListener('scroll', updatePosition, true)
+    ownerDocument.addEventListener('pointerdown', closeWhenClickingOutside, true)
     return () => {
-      window.removeEventListener('resize', updatePosition)
-      window.removeEventListener('scroll', updatePosition, true)
-      document.removeEventListener('pointerdown', closeWhenClickingOutside, true)
+      ownerWindow.removeEventListener('resize', updatePosition)
+      ownerWindow.removeEventListener('scroll', updatePosition, true)
+      ownerDocument.removeEventListener('pointerdown', closeWhenClickingOutside, true)
     }
   }, [closeBoundaryMenu, editingBoundaryCueId])
 
@@ -921,16 +988,6 @@ export function Timeline({
           {playing ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" />}
         </button>
 
-        <button
-          type="button"
-          className="batch-button"
-          onClick={() => onNotify('Batch Mode', 'Xử lý hàng loạt chưa thuộc phạm vi V1.')}
-        >
-          <Layers3 size={16} />
-          <span>Batch Mode</span>
-          <small>TẮT</small>
-        </button>
-
         <div className="transport-spacer" />
 
         <CompactRange
@@ -943,20 +1000,45 @@ export function Timeline({
           icon={<Play size={14} />}
           onChange={onPlaybackRateChange}
         />
-        <CompactRange
-          label="Âm lượng gốc"
-          value={sourceVolume}
-          icon={sourceAudioActive ? <Volume2 size={16} /> : <VolumeX size={16} />}
-          disabled={busy || !sourceAudioActive}
-          onChange={onSourceVolumeChange}
-        />
-        <CompactRange
-          label="Âm lượng giọng Việt"
-          value={voiceVolume}
-          icon={<Mic2 size={16} />}
-          disabled={busy || !voiceAudioActive}
-          onChange={onVoiceVolumeChange}
-        />
+        <div className="timeline-audio-controls" aria-label="Điều chỉnh âm thanh lồng tiếng">
+          <CompactRange
+            label="Âm lượng âm gốc"
+            value={sourceVolume}
+            suffix="%"
+            icon={sourceAudioActive ? <Volume2 size={16} /> : <VolumeX size={16} />}
+            disabled={busy || !sourceAudioActive}
+            onChange={onSourceVolumeChange}
+          />
+          <CompactRange
+            label="Âm lượng giọng Việt"
+            value={voiceVolume}
+            suffix="%"
+            icon={<Mic2 size={16} />}
+            disabled={busy || !voiceAudioActive}
+            onChange={onVoiceVolumeChange}
+          />
+          <CompactRange
+            label="Âm lượng nhạc nền"
+            value={backgroundMusicVolume}
+            suffix="%"
+            icon={<Music2 size={16} />}
+            disabled={busy || !backgroundMusicActive}
+            onChange={(volumePercent) => updateBackgroundMusic({ volumePercent })}
+          />
+        </div>
+        <button
+          type="button"
+          className={`background-music-button ${backgroundMusic ? 'has-music' : ''}`}
+          aria-expanded={musicSettingsOpen}
+          disabled={busy || !video}
+          title={backgroundMusic ? `Thiết lập ${backgroundMusic.fileName}` : 'Chọn nhạc nền'}
+          onClick={() => backgroundMusic
+            ? setMusicSettingsOpen((open) => !open)
+            : onSelectBackgroundMusic()}
+        >
+          {backgroundMusic ? <Music2 size={15} /> : <Upload size={15} />}
+          <span>{backgroundMusic ? 'Nhạc nền' : 'Thêm nhạc'}</span>
+        </button>
         <CompactRange
           label="Thu phóng timeline"
           value={timelineZoom}
@@ -965,6 +1047,36 @@ export function Timeline({
         />
         <ZoomIn size={15} className="zoom-end-icon" aria-hidden="true" />
       </div>
+
+      {musicSettingsOpen && backgroundMusic ? (
+        <div className="background-music-popover" role="dialog" aria-label="Thiết lập nhạc nền">
+          <header>
+            <span><Music2 size={16} /></span>
+            <div><strong>{backgroundMusic.fileName}</strong><small>{formatClock(backgroundMusic.durationSeconds)}</small></div>
+            <button type="button" aria-label="Đóng thiết lập nhạc nền" onClick={() => setMusicSettingsOpen(false)}><X size={15} /></button>
+          </header>
+          <div className="background-music-popover__toggles">
+            <label><input type="checkbox" checked={backgroundMusicEnabled} disabled={busy} onChange={(event) => updateBackgroundMusic({ enabled: event.target.checked }, true)} /> Bật nhạc</label>
+            <label><input type="checkbox" checked={backgroundMusicLoopEnabled} disabled={busy} onChange={(event) => updateBackgroundMusic({ loopEnabled: event.target.checked }, true)} /> Lặp đến hết video</label>
+            <label><input type="checkbox" checked={backgroundMusicDuckingEnabled} disabled={busy} onChange={(event) => updateBackgroundMusic({ duckingEnabled: event.target.checked }, true)} /> Giảm nhạc khi có lời</label>
+          </div>
+          <div className="background-music-popover__fields">
+            <label><span>Bắt đầu trên video</span><input type="number" min="0" max={duration} step="0.1" value={backgroundMusicStartSeconds} disabled={busy} onChange={(event) => updateBackgroundMusic({ startSeconds: Number(event.target.value) })} /><small>giây</small></label>
+            <label><span>Cắt đầu file nhạc</span><input type="number" min="0" max={Math.max(0, backgroundMusic.durationSeconds - 0.01)} step="0.1" value={backgroundMusicTrimStartSeconds} disabled={busy} onChange={(event) => updateBackgroundMusic({ trimStartSeconds: Number(event.target.value) })} /><small>giây</small></label>
+            <label><span>Fade in</span><input type="number" min="0" max="30" step="0.1" value={backgroundMusicFadeInSeconds} disabled={busy} onChange={(event) => updateBackgroundMusic({ fadeInSeconds: Number(event.target.value) })} /><small>giây</small></label>
+            <label><span>Fade out</span><input type="number" min="0" max="30" step="0.1" value={backgroundMusicFadeOutSeconds} disabled={busy} onChange={(event) => updateBackgroundMusic({ fadeOutSeconds: Number(event.target.value) })} /><small>giây</small></label>
+          </div>
+          <footer>
+            <button type="button" disabled={busy} onClick={onSelectBackgroundMusic}><Upload size={14} /> Thay nhạc</button>
+            <button type="button" className="is-danger" disabled={busy} onClick={() => {
+              if (window.confirm('Xóa nhạc nền khỏi project?')) {
+                setMusicSettingsOpen(false)
+                onRemoveBackgroundMusic()
+              }
+            }}><Trash2 size={14} /> Xóa nhạc</button>
+          </footer>
+        </div>
+      ) : null}
 
       <div className="timeline-body">
         <div className="track-sidebar">
@@ -1014,6 +1126,25 @@ export function Timeline({
             </button>
             <Mic2 size={15} />
             <strong>{voiceAudioStale ? 'Giọng Việt · bản cũ' : 'Giọng Việt'}</strong>
+          </div>
+          <div className={`track-label ${backgroundMusicActive ? '' : 'is-muted'} ${backgroundMusicAvailable ? '' : 'is-unavailable'}`}>
+            <button
+              type="button"
+              className="track-audio-toggle"
+              aria-label={backgroundMusicActive ? 'Tắt Nhạc nền' : 'Bật Nhạc nền'}
+              aria-pressed={backgroundMusicActive}
+              title={backgroundMusicAvailable
+                ? backgroundMusicActive ? 'Tắt Nhạc nền' : 'Bật Nhạc nền'
+                : 'Chọn file nhạc nền'}
+              disabled={busy}
+              onClick={() => backgroundMusicAvailable
+                ? updateBackgroundMusic({ enabled: !backgroundMusicEnabled }, true)
+                : onSelectBackgroundMusic()}
+            >
+              {backgroundMusicActive ? <Volume2 size={14} /> : <VolumeX size={14} />}
+            </button>
+            <Music2 size={15} />
+            <strong>{backgroundMusic?.fileName ?? 'Nhạc nền'}</strong>
           </div>
         </div>
 
@@ -1199,6 +1330,21 @@ export function Timeline({
                 </div>
               ))}
             </div>
+            <div className={`timeline-track background-music-track ${backgroundMusicActive ? '' : 'is-muted'}`}>
+              {backgroundMusic && backgroundMusicEnd > backgroundMusicStartSeconds ? (
+                <div
+                  className="voice-clip background-music-clip"
+                  style={{
+                    left: `${(backgroundMusicStartSeconds / duration) * 100}%`,
+                    width: `${((backgroundMusicEnd - backgroundMusicStartSeconds) / duration) * 100}%`,
+                  }}
+                  title={`${backgroundMusic.fileName}${backgroundMusicLoopEnabled ? ' · lặp đến hết video' : ''}`}
+                >
+                  <Waveform kind="music" />
+                  <span className="voice-clip__label">{backgroundMusic.fileName}</span>
+                </div>
+              ) : null}
+            </div>
 
             </div>
             </div>
@@ -1306,7 +1452,7 @@ export function Timeline({
             </p>
           )}
         </div>,
-        document.body,
+        timelineShellRef.current?.ownerDocument.body ?? document.body,
       ) : null}
       {editingSegment && editorPosition ? createPortal(
       <div
@@ -1393,7 +1539,7 @@ export function Timeline({
           </button>
         </div>
       </div>,
-      document.body,
+      timelineShellRef.current?.ownerDocument.body ?? document.body,
       ) : null}
     </>
   )
@@ -1410,14 +1556,15 @@ function getEditorPosition(anchor: HTMLElement): EditorPosition {
   const editorGap = 8
   const estimatedEditorHeight = 290
   const rect = anchor.getBoundingClientRect()
-  const width = Math.max(240, Math.min(440, window.innerWidth - viewportPadding * 2))
+  const ownerWindow = anchor.ownerDocument.defaultView ?? window
+  const width = Math.max(240, Math.min(440, ownerWindow.innerWidth - viewportPadding * 2))
   const centeredLeft = rect.left + rect.width / 2 - width / 2
   const left = Math.max(
     viewportPadding,
-    Math.min(centeredLeft, window.innerWidth - width - viewportPadding),
+    Math.min(centeredLeft, ownerWindow.innerWidth - width - viewportPadding),
   )
   const hasRoomBelow = rect.bottom + editorGap + estimatedEditorHeight
-    <= window.innerHeight - viewportPadding
+    <= ownerWindow.innerHeight - viewportPadding
   const top = hasRoomBelow
     ? rect.bottom + editorGap
     : Math.max(viewportPadding, rect.top - estimatedEditorHeight - editorGap)
@@ -1435,12 +1582,13 @@ function getBoundaryPosition(anchor: HTMLElement): BoundaryPosition {
   const menuGap = 7
   const estimatedHeight = 245
   const rect = anchor.getBoundingClientRect()
-  const width = Math.max(250, Math.min(300, window.innerWidth - viewportPadding * 2))
+  const ownerWindow = anchor.ownerDocument.defaultView ?? window
+  const width = Math.max(250, Math.min(300, ownerWindow.innerWidth - viewportPadding * 2))
   const left = Math.max(
     viewportPadding,
-    Math.min(rect.left + rect.width / 2 - width / 2, window.innerWidth - width - viewportPadding),
+    Math.min(rect.left + rect.width / 2 - width / 2, ownerWindow.innerWidth - width - viewportPadding),
   )
-  const top = rect.bottom + menuGap + estimatedHeight <= window.innerHeight - viewportPadding
+  const top = rect.bottom + menuGap + estimatedHeight <= ownerWindow.innerHeight - viewportPadding
     ? rect.bottom + menuGap
     : Math.max(viewportPadding, rect.top - estimatedHeight - menuGap)
   return { top, left, width }
@@ -1504,7 +1652,7 @@ const TimelineFilmstrip = memo(function TimelineFilmstrip({
   )
 })
 
-function Waveform({ kind }: { kind: 'original' | 'voice' }) {
+function Waveform({ kind }: { kind: 'original' | 'voice' | 'music' }) {
   return (
     <span className={`waveform waveform--${kind}`} aria-hidden="true">
       {Array.from({ length: 52 }, (_, index) => (

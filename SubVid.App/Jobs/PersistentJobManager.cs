@@ -8,7 +8,9 @@ public sealed record JobProgressUpdate(
     string StepCode,
     double StepProgressPercent,
     double JobProgressPercent,
-    string? Message = null);
+    string? Message = null,
+    bool ManifestOnly = false,
+    TimeSpan? MinimumPersistenceInterval = null);
 
 public interface ILocalJobExecutor
 {
@@ -75,6 +77,7 @@ public sealed class PersistentJobManager : IAsyncDisposable
         var job = new LocalJob
         {
             JobId = jobId ?? Guid.NewGuid(),
+            ProjectId = project.ProjectId,
             JobType = jobType.Trim().ToUpperInvariant(),
             Steps = steps.Select(code => new LocalJobStep
             {
@@ -339,19 +342,30 @@ public sealed class PersistentJobManager : IAsyncDisposable
 
         job.CurrentStep = update.StepCode;
         job.ProgressPercent = Math.Clamp(update.JobProgressPercent, 0, 100);
+        if (!string.IsNullOrWhiteSpace(update.Message))
+        {
+            job.ProgressMessage = update.Message;
+        }
         var nowUtc = DateTime.UtcNow;
         job.UpdatedAtUtc = nowUtc;
         var shouldPersist = previousStepStatus != LocalJobStatus.Running
             || step.Status == LocalJobStatus.Completed
             || !string.IsNullOrWhiteSpace(update.Message)
             || !_lastProgressPersistedAt.TryGetValue(job.JobId, out var lastPersistedAt)
-            || nowUtc - lastPersistedAt >= ProgressPersistenceInterval;
+            || nowUtc - lastPersistedAt >= (update.MinimumPersistenceInterval ?? ProgressPersistenceInterval);
         if (shouldPersist)
         {
             _lastProgressPersistedAt[job.JobId] = nowUtc;
             try
             {
-                await _workspace.SaveAsync(project, cancellationToken);
+                if (update.ManifestOnly)
+                {
+                    await _workspace.SaveManifestAsync(project, cancellationToken);
+                }
+                else
+                {
+                    await _workspace.SaveAsync(project, cancellationToken);
+                }
             }
             catch (Exception exception) when (JobFileOperations.IsTransientFileAccess(exception))
             {

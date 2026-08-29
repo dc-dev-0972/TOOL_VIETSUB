@@ -41,6 +41,21 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
     {
         var source = _project.SourceVideo
             ?? throw new LocalJobException("MEDIA_SOURCE_MISSING", "Dự án chưa có video nguồn.", retryable: false);
+        SubtitleDocument track;
+        try
+        {
+            track = SubtitleTrackResolver.ResolveJobTrack(
+                _project,
+                job,
+                "Chưa có phụ đề để xuất.");
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new LocalJobException(
+                "SUBTITLE_TRACK_CHANGED",
+                exception.Message,
+                retryable: false);
+        }
         var sourcePath = source.ImportMode == "COPY" && source.WorkspaceRelativePath is not null
             ? _paths.GetProjectPath(_project.ProjectId, source.WorkspaceRelativePath)
             : Path.GetFullPath(source.OriginalPath);
@@ -60,8 +75,9 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
 
         var includeOriginalAudio = _project.Settings.OriginalAudioEnabled && source.Metadata.HasAudio;
         var includeVietnameseVoice = _project.Settings.VietnameseVoiceEnabled;
+        var includeBackgroundMusic = _project.Settings.BackgroundMusicEnabled;
         var includeVietnameseSubtitles = _project.Settings.VietnameseSubtitlesEnabled;
-        if (!includeOriginalAudio && !includeVietnameseVoice)
+        if (!includeOriginalAudio && !includeVietnameseVoice && !includeBackgroundMusic)
         {
             throw new LocalJobException(
                 "AUDIO_TRACKS_DISABLED",
@@ -72,8 +88,17 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
         string? voicePath = null;
         if (includeVietnameseVoice)
         {
-            var voice = _project.AudioTracks.LastOrDefault(item => item.Role == "VOICE_TIMELINE")
+            var voice = _project.AudioTracks.LastOrDefault(item =>
+                    item.Role == "VOICE_TIMELINE"
+                    && SubtitleTrackResolver.ArtifactMatches(item, track, includeStale: true))
                 ?? throw new LocalJobException("VOICE_TIMELINE_MISSING", "Hãy đồng bộ giọng Việt trước khi xuất video.", retryable: false);
+            if (voice.IsStale)
+            {
+                throw new LocalJobException(
+                    "VOICE_TIMELINE_STALE",
+                    "Giọng Việt đang là bản nghe cũ. Hãy tạo giọng lại trước khi xuất video.",
+                    retryable: false);
+            }
             if (voice.WorkspaceRelativePath is null)
             {
                 throw new LocalJobException("VOICE_TIMELINE_MISSING", "Thiếu file timeline giọng Việt.");
@@ -93,6 +118,44 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
             }
         }
 
+        LocalMediaReference? backgroundMusic = null;
+        string? backgroundMusicPath = null;
+        if (includeBackgroundMusic)
+        {
+            backgroundMusic = BackgroundMusicService.Find(_project)
+                ?? throw new LocalJobException(
+                    "BACKGROUND_MUSIC_MISSING",
+                    "Hãy chọn file nhạc nền trước khi xuất video.",
+                    retryable: false);
+            if (string.IsNullOrWhiteSpace(backgroundMusic.WorkspaceRelativePath))
+            {
+                throw new LocalJobException(
+                    "BACKGROUND_MUSIC_MISSING",
+                    "Nhạc nền không có đường dẫn hợp lệ.",
+                    retryable: false);
+            }
+
+            backgroundMusicPath = _paths.GetProjectPath(
+                _project.ProjectId,
+                backgroundMusic.WorkspaceRelativePath);
+            var musicFile = new FileInfo(backgroundMusicPath);
+            if (!musicFile.Exists || musicFile.Length != backgroundMusic.SizeBytes)
+            {
+                throw new LocalJobException(
+                    "BACKGROUND_MUSIC_CHANGED",
+                    "File nhạc nền đã bị thay đổi hoặc xóa.",
+                    retryable: false);
+            }
+
+            if (!await HasExpectedHashAsync(backgroundMusicPath, backgroundMusic.Sha256, cancellationToken))
+            {
+                throw new LocalJobException(
+                    "BACKGROUND_MUSIC_CHANGED",
+                    "Nội dung file nhạc nền đã bị thay đổi.",
+                    retryable: false);
+            }
+        }
+
         if (!job.Parameters.TryGetValue(DestinationParameter, out var configuredDestination)
             || string.IsNullOrWhiteSpace(configuredDestination))
         {
@@ -109,12 +172,24 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
         var destinationDirectory = Path.GetDirectoryName(destination)
             ?? throw new LocalJobException("EXPORT_DESTINATION_INVALID", "Thư mục xuất video không hợp lệ.", retryable: false);
         Directory.CreateDirectory(destinationDirectory);
+        var estimatedOutputBytes = Math.Max(512L * 1024 * 1024, source.SizeBytes);
+        var projectDirectory = _paths.GetProjectDirectory(_project.ProjectId);
+        var sameVolume = string.Equals(
+            Path.GetPathRoot(projectDirectory),
+            Path.GetPathRoot(destinationDirectory),
+            StringComparison.OrdinalIgnoreCase);
+        DiskSpaceGuard.EnsureAvailable(
+            projectDirectory,
+            sameVolume ? checked(estimatedOutputBytes * 2) : estimatedOutputBytes,
+            "mã hóa video");
+        if (!sameVolume)
+        {
+            DiskSpaceGuard.EnsureAvailable(destinationDirectory, estimatedOutputBytes, "sao chép video xuất");
+        }
 
         SubtitleCue[] translatedCues = [];
         if (includeVietnameseSubtitles)
         {
-            var track = _project.SubtitleTracks.LastOrDefault(item => item.Cues.Count > 0)
-                ?? throw new LocalJobException("SUBTITLE_TRACK_MISSING", "Chưa có phụ đề để xuất.", retryable: false);
             translatedCues = track.Cues
                 .Where(cue => !string.IsNullOrWhiteSpace(cue.TranslatedText))
                 .OrderBy(cue => cue.StartMilliseconds)
@@ -141,11 +216,13 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
 
         var subtitlePath = _paths.GetProjectPath(_project.ProjectId, "temp", $"export-{job.JobId:N}.ass");
         var renderPartial = _paths.GetProjectPath(_project.ProjectId, "temp", $"export-{job.JobId:N}.partial.mp4");
-        var relativeOutput = Path.Combine("output", $"vietsub-{job.JobId:N}.mp4");
+        var relativeOutput = Path.Combine("output", $"tool-vietsub-{job.JobId:N}.mp4");
         var projectOutput = _paths.GetProjectPath(_project.ProjectId, relativeOutput);
         var externalPartial = Path.Combine(
             destinationDirectory,
             $".{Path.GetFileNameWithoutExtension(destination)}.{job.JobId:N}.partial.mp4");
+        var renderValidated = false;
+        var externalPartialReady = false;
         try
         {
             if (includeVietnameseSubtitles)
@@ -160,9 +237,16 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
                     new UTF8Encoding(false),
                     cancellationToken);
             }
-            var audioFilter = BuildAudioFilter(_project.Settings, source.Metadata.HasAudio);
+            var audioFilter = BuildAudioFilter(
+                _project.Settings,
+                source.Metadata.HasAudio,
+                backgroundMusic is not null,
+                source.Metadata.DurationSeconds,
+                backgroundMusic?.Metadata.DurationSeconds ?? 0);
             var videoFilter = BuildVideoFilter(_project.Settings, subtitlePath);
             var filter = $"{videoFilter};{audioFilter}";
+            var encoderPreset = ResolveEncoderPreset(source.Metadata.DurationSeconds);
+            var encoderThreads = Math.Max(1, Environment.ProcessorCount - 1);
             var arguments = new List<string>
             {
                 "-y", "-v", "error",
@@ -172,13 +256,29 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
             {
                 arguments.AddRange(["-i", voicePath!]);
             }
+            if (includeBackgroundMusic)
+            {
+                if (_project.Settings.BackgroundMusicLoopEnabled)
+                {
+                    arguments.AddRange(["-stream_loop", "-1"]);
+                }
+                if (_project.Settings.BackgroundMusicTrimStartSeconds > 0)
+                {
+                    arguments.AddRange([
+                        "-ss",
+                        Format(_project.Settings.BackgroundMusicTrimStartSeconds),
+                    ]);
+                }
+                arguments.AddRange(["-i", backgroundMusicPath!]);
+            }
 
             arguments.AddRange([
                 "-filter_complex", filter,
                 "-map", "[video]",
                 "-map", "[mixed]",
                 "-c:v", "libx264",
-                "-preset", "medium",
+                "-preset", encoderPreset,
+                "-threads", encoderThreads.ToString(CultureInfo.InvariantCulture),
                 "-crf", "20",
                 "-pix_fmt", "yuv420p",
                 "-c:a", "aac",
@@ -212,11 +312,21 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
                 throw new LocalJobException("EXPORT_VALIDATION_FAILED", "Video xuất không vượt qua kiểm tra kỹ thuật.");
             }
 
-            File.Move(renderPartial, projectOutput, overwrite: true);
+            renderValidated = true;
+            await JobFileOperations.MoveWithRetryAsync(
+                renderPartial,
+                projectOutput,
+                overwrite: true,
+                cancellationToken);
             if (!string.Equals(projectOutput, destination, StringComparison.OrdinalIgnoreCase))
             {
                 File.Copy(projectOutput, externalPartial, overwrite: true);
-                File.Move(externalPartial, destination, overwrite: true);
+                externalPartialReady = true;
+                await JobFileOperations.MoveWithRetryAsync(
+                    externalPartial,
+                    destination,
+                    overwrite: true,
+                    cancellationToken);
             }
 
             job.Steps.Single(item => item.Code == "EXPORT_VIDEO").OutputRelativePath = relativeOutput;
@@ -225,11 +335,37 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
         }
         finally
         {
-            if (File.Exists(subtitlePath)) File.Delete(subtitlePath);
-            if (File.Exists(renderPartial)) File.Delete(renderPartial);
-            if (File.Exists(externalPartial)) File.Delete(externalPartial);
+            await JobFileOperations.TryDeleteAsync(
+                subtitlePath,
+                _paths,
+                _project.ProjectId,
+                job.JobId,
+                "cleanup-export-subtitle");
+            if (!renderValidated)
+            {
+                await JobFileOperations.TryDeleteAsync(
+                    renderPartial,
+                    _paths,
+                    _project.ProjectId,
+                    job.JobId,
+                    "cleanup-invalid-export-partial");
+            }
+            if (!externalPartialReady)
+            {
+                await JobFileOperations.TryDeleteAsync(
+                    externalPartial,
+                    _paths,
+                    _project.ProjectId,
+                    job.JobId,
+                    "cleanup-invalid-destination-partial");
+            }
         }
     }
+
+    internal static string ResolveEncoderPreset(double durationSeconds) =>
+        double.IsFinite(durationSeconds) && durationSeconds >= 30 * 60
+            ? "veryfast"
+            : "medium";
 
     public static string BuildVideoFilter(ProjectSettings settings, string subtitlePath)
     {
@@ -330,6 +466,150 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
             : $"[0:a:0]aresample=48000,volume={originalVolume},alimiter=limit=0.95[mixed]";
     }
 
+    public static string BuildAudioFilter(
+        ProjectSettings settings,
+        bool sourceHasAudio,
+        bool backgroundMusicAvailable,
+        double outputDurationSeconds,
+        double backgroundMusicDurationSeconds)
+    {
+        ValidateAudioSettings(settings);
+        if (!settings.BackgroundMusicEnabled)
+        {
+            return BuildAudioFilter(settings, sourceHasAudio);
+        }
+
+        if (!backgroundMusicAvailable)
+        {
+            throw new LocalJobException(
+                "BACKGROUND_MUSIC_MISSING",
+                "Hãy chọn file nhạc nền trước khi xuất video.",
+                retryable: false);
+        }
+
+        if (!double.IsFinite(outputDurationSeconds) || outputDurationSeconds <= 0
+            || !double.IsFinite(backgroundMusicDurationSeconds) || backgroundMusicDurationSeconds <= 0)
+        {
+            throw new LocalJobException(
+                "BACKGROUND_MUSIC_METADATA_INVALID",
+                "Không đọc được thời lượng nhạc nền hoặc video.",
+                retryable: false);
+        }
+
+        var includeOriginal = settings.OriginalAudioEnabled && sourceHasAudio;
+        var includeVoice = settings.VietnameseVoiceEnabled;
+        var musicInputIndex = includeVoice ? 2 : 1;
+        var duration = Format(outputDurationSeconds);
+        var musicStart = Math.Min(settings.BackgroundMusicStartSeconds, outputDurationSeconds);
+        var musicTrimStart = Math.Min(
+            settings.BackgroundMusicTrimStartSeconds,
+            Math.Max(0, backgroundMusicDurationSeconds - 0.001));
+        var effectiveMusicDuration = Math.Max(0.001, backgroundMusicDurationSeconds - musicTrimStart);
+        var musicEnd = settings.BackgroundMusicLoopEnabled
+            ? outputDurationSeconds
+            : Math.Min(outputDurationSeconds, musicStart + effectiveMusicDuration);
+        var fadeIn = Math.Min(
+            settings.BackgroundMusicFadeInSeconds,
+            Math.Max(0, musicEnd - musicStart));
+        var fadeOut = Math.Min(
+            settings.BackgroundMusicFadeOutSeconds,
+            Math.Max(0, musicEnd - musicStart));
+        var musicDelayMilliseconds = Math.Max(0L, (long)Math.Round(musicStart * 1000));
+        var filters = new List<string>();
+
+        if (includeOriginal)
+        {
+            filters.Add(
+                $"[0:a:0]aresample=48000,volume={Format(settings.OriginalAudioVolumePercent / 100d)},"
+                + $"apad,atrim=duration={duration}[original]");
+        }
+
+        var musicFilter = new StringBuilder()
+            .Append($"[{musicInputIndex}:a:0]aresample=48000,")
+            .Append($"volume={Format(settings.BackgroundMusicVolumePercent / 100d)},")
+            .Append("asetpts=PTS-STARTPTS,")
+            .Append($"adelay={musicDelayMilliseconds}:all=1,")
+            .Append($"apad,atrim=duration={duration}");
+        if (fadeIn > 0)
+        {
+            musicFilter.Append($",afade=t=in:st={Format(musicStart)}:d={Format(fadeIn)}");
+        }
+        if (fadeOut > 0)
+        {
+            musicFilter.Append(
+                $",afade=t=out:st={Format(Math.Max(musicStart, musicEnd - fadeOut))}:d={Format(fadeOut)}");
+        }
+        musicFilter.Append("[music]");
+        filters.Add(musicFilter.ToString());
+
+        var duckableLabels = new List<string>();
+        if (includeOriginal)
+        {
+            duckableLabels.Add("[original]");
+        }
+        if (settings.BackgroundMusicDuckingEnabled)
+        {
+            duckableLabels.Add("[music]");
+        }
+
+        if (includeVoice)
+        {
+            var voiceFilter = $"[1:a:0]aresample=48000,volume={Format(settings.VietnameseVoiceVolumePercent / 100d)},"
+                + $"apad,atrim=duration={duration}";
+            filters.Add(duckableLabels.Count > 0
+                ? voiceFilter + ",asplit=2[voice][sidechain]"
+                : voiceFilter + "[voice]");
+        }
+
+        var finalLabels = new List<string>();
+        if (includeVoice && duckableLabels.Count > 0)
+        {
+            if (duckableLabels.Count == 1)
+            {
+                filters.Add($"{duckableLabels[0]}anull[duckable]");
+            }
+            else
+            {
+                filters.Add(
+                    string.Concat(duckableLabels)
+                    + $"amix=inputs={duckableLabels.Count}:duration=longest:normalize=0[duckable]");
+            }
+
+            filters.Add(
+                "[duckable][sidechain]sidechaincompress="
+                + "threshold=0.03:ratio=8:attack=20:release=300[ducked]");
+            finalLabels.Add("[ducked]");
+        }
+        else
+        {
+            finalLabels.AddRange(duckableLabels);
+        }
+
+        if (!settings.BackgroundMusicDuckingEnabled)
+        {
+            finalLabels.Add("[music]");
+        }
+        if (includeVoice)
+        {
+            finalLabels.Add("[voice]");
+        }
+
+        if (finalLabels.Count == 1)
+        {
+            filters.Add(
+                $"{finalLabels[0]}apad,atrim=duration={duration},alimiter=limit=0.95[mixed]");
+        }
+        else
+        {
+            filters.Add(
+                string.Concat(finalLabels)
+                + $"amix=inputs={finalLabels.Count}:duration=longest:normalize=0,"
+                + $"apad,atrim=duration={duration},alimiter=limit=0.95[mixed]");
+        }
+
+        return string.Join(';', filters);
+    }
+
     public static string BuildVietnameseSubtitleAss(
         IReadOnlyList<SubtitleCue> cues,
         SubtitleStyleSettings? configuredStyle,
@@ -383,7 +663,7 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
             .AppendLine()
             .AppendLine("[V4+ Styles]")
             .AppendLine("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding")
-            .Append("Style: VietSub,")
+            .Append("Style: ToolVietSub,")
             .Append(style.FontFamily).Append(',')
             .Append(Format(fontSize)).Append(',')
             .Append(ToAssColor(style.TextColor, 0)).Append(',')
@@ -401,7 +681,7 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
         if (style.BackgroundMode == "box")
         {
             var backgroundColor = ToAssColor(style.BackgroundColor, backgroundAlpha);
-            builder.Append("Style: VietSubBox,")
+            builder.Append("Style: ToolVietSubBox,")
                 .Append(style.FontFamily).Append(',')
                 .Append(Format(fontSize)).Append(',')
                 .Append(ToAssColor(style.TextColor, 255)).Append(',')
@@ -429,7 +709,7 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
                 builder.Append("Dialogue: 0,")
                     .Append(FormatAssTimestamp(cue.StartMilliseconds)).Append(',')
                     .Append(FormatAssTimestamp(cue.EndMilliseconds))
-                    .Append(",VietSubBox,,0,0,0,,")
+                    .Append(",ToolVietSubBox,,0,0,0,,")
                     .Append(positionOverride)
                     .AppendLine(wrappedText);
             }
@@ -437,7 +717,7 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
             builder.Append("Dialogue: 1,")
                 .Append(FormatAssTimestamp(cue.StartMilliseconds)).Append(',')
                 .Append(FormatAssTimestamp(cue.EndMilliseconds))
-                .Append(",VietSub,,0,0,0,,")
+                .Append(",ToolVietSub,,0,0,0,,")
                 .Append(positionOverride)
                 .AppendLine(wrappedText);
         }
@@ -541,7 +821,20 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
             || settings.OriginalAudioVolumePercent > 100
             || !double.IsFinite(settings.VietnameseVoiceVolumePercent)
             || settings.VietnameseVoiceVolumePercent < 0
-            || settings.VietnameseVoiceVolumePercent > 100)
+            || settings.VietnameseVoiceVolumePercent > 100
+            || !double.IsFinite(settings.BackgroundMusicVolumePercent)
+            || settings.BackgroundMusicVolumePercent < 0
+            || settings.BackgroundMusicVolumePercent > 100
+            || !double.IsFinite(settings.BackgroundMusicStartSeconds)
+            || settings.BackgroundMusicStartSeconds < 0
+            || !double.IsFinite(settings.BackgroundMusicTrimStartSeconds)
+            || settings.BackgroundMusicTrimStartSeconds < 0
+            || !double.IsFinite(settings.BackgroundMusicFadeInSeconds)
+            || settings.BackgroundMusicFadeInSeconds < 0
+            || settings.BackgroundMusicFadeInSeconds > 30
+            || !double.IsFinite(settings.BackgroundMusicFadeOutSeconds)
+            || settings.BackgroundMusicFadeOutSeconds < 0
+            || settings.BackgroundMusicFadeOutSeconds > 30)
         {
             throw new LocalJobException(
                 "AUDIO_SETTINGS_INVALID",

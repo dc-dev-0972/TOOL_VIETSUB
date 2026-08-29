@@ -89,7 +89,13 @@ public sealed class PaddleOcrIntegrationTests : IDisposable
             ImportMode = "LINK",
             SizeBytes = sourceBytes.LongLength,
             Sha256 = Convert.ToHexString(SHA256.HashData(sourceBytes)).ToLowerInvariant(),
-            Metadata = new MediaMetadata { DurationSeconds = 2, HasVideo = true },
+            Metadata = new MediaMetadata
+            {
+                DurationSeconds = 2,
+                Width = 1280,
+                Height = 720,
+                HasVideo = true,
+            },
         };
         await workspace.SaveAsync(project);
         var job = new LocalJob
@@ -101,6 +107,9 @@ public sealed class PaddleOcrIntegrationTests : IDisposable
                 new LocalJobStep { Code = "OCR_RECOGNIZE" },
             ],
         };
+        OcrProcessingProfiles.WriteJobParameters(
+            job.Parameters,
+            OcrProcessingProfiles.Balanced);
 
         await new OcrJobExecutor(paths, workspace, project, ffmpeg)
             .ExecuteAsync(job, _ => ValueTask.CompletedTask, CancellationToken.None);

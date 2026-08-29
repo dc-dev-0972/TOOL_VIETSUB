@@ -4,6 +4,7 @@ using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using SubVid.App.Api;
 using SubVid.App.Core;
+using SubVid.App.Jobs;
 using SubVid.App.LocalAi;
 using SubVid.App.Media;
 using SubVid.App.Playback;
@@ -28,6 +29,7 @@ public sealed class MainForm : Form
     private const int MaximumRenderRecoveriesPerMinute = 3;
     private const string AppHostName = "app.subvid.local";
     private const string MediaHostName = "media.subvid.local";
+    private const string DetachedPanelHostPath = "/index.html";
 
     private static readonly object WebViewLogSync = new();
     private readonly object _webViewRecoverySync = new();
@@ -44,7 +46,14 @@ public sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer _sessionTimer;
     private readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web);
     private readonly UiModalOperationDispatcher _modalDispatcher;
+    private readonly Dictionary<string, DetachedPanelForm> _detachedPanels =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Rectangle> _panelDockTargets =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly DetachedPanelBoundsStore _detachedPanelBoundsStore = new();
     private readonly SemaphoreSlim _purchaseStatusGate = new(1, 1);
+    private Rectangle _mainWindowRestoreBounds;
+    private bool _isMainWindowMaximized;
     private bool _authInitialized;
     private bool _shutdownStarted;
     private bool _shutdownCompleted;
@@ -88,11 +97,15 @@ public sealed class MainForm : Form
                 _timelineThumbnails.SetResourcePaused(
                     job.Status is LocalJobStatus.Pending or LocalJobStatus.Running);
             }
+            var currentProjectId = _workspaceCoordinator.CurrentProject?.ProjectId;
+            var jobProjectId = job.ProjectId == Guid.Empty ? currentProjectId : job.ProjectId;
             PostFromAnyThread(new
             {
                 type = "job:changed",
                 job,
-            }, includeProjectState: job.Status is LocalJobStatus.Completed or LocalJobStatus.Failed);
+                projectId = jobProjectId,
+            }, includeProjectState: jobProjectId == currentProjectId
+                && job.Status is (LocalJobStatus.Completed or LocalJobStatus.Failed));
         };
         _workspaceCoordinator.ModelDownloadProgressChanged += (_, progress) => PostFromAnyThread(new
         {
@@ -191,6 +204,9 @@ public sealed class MainForm : Form
             $"https://{MediaHostName}/voice*",
             CoreWebView2WebResourceContext.All);
         core.AddWebResourceRequestedFilter(
+            $"https://{MediaHostName}/background-music*",
+            CoreWebView2WebResourceContext.All);
+        core.AddWebResourceRequestedFilter(
             $"https://{MediaHostName}/thumbnail/*",
             CoreWebView2WebResourceContext.Image);
         core.WebResourceRequested += OnMediaResourceRequested;
@@ -215,7 +231,7 @@ public sealed class MainForm : Form
                 args.Cancel = true;
             }
         };
-        core.NewWindowRequested += (_, args) => args.Handled = true;
+        core.NewWindowRequested += OnNewWindowRequested;
         core.NavigationCompleted += (_, _) => SendWindowState();
 
         var uiVersion = File.GetLastWriteTimeUtc(indexPath).Ticks;
@@ -470,7 +486,7 @@ public sealed class MainForm : Form
     {
         if (!Uri.TryCreate(eventArgs.Request.Uri, UriKind.Absolute, out var uri)
             || !string.Equals(uri.Host, MediaHostName, StringComparison.OrdinalIgnoreCase)
-            || (uri.AbsolutePath is not ("/video" or "/voice")
+            || (uri.AbsolutePath is not ("/video" or "/voice" or "/background-music")
                 && !uri.AbsolutePath.StartsWith("/thumbnail/", StringComparison.Ordinal)))
         {
             return;
@@ -484,9 +500,12 @@ public sealed class MainForm : Form
                 return;
             }
 
-            var sourcePath = uri.AbsolutePath == "/voice"
-                ? _workspaceCoordinator.GetCurrentVoiceTimelinePath()
-                : _workspaceCoordinator.GetCurrentSourcePath();
+            var sourcePath = uri.AbsolutePath switch
+            {
+                "/voice" => _workspaceCoordinator.GetCurrentVoiceTimelinePath(),
+                "/background-music" => _workspaceCoordinator.GetCurrentBackgroundMusicPath(),
+                _ => _workspaceCoordinator.GetCurrentSourcePath(),
+            };
             var file = new FileInfo(sourcePath);
             string? rangeHeader = null;
             try
@@ -563,7 +582,10 @@ public sealed class MainForm : Form
         ".webm" => "video/webm",
         ".mov" => "video/quicktime",
         ".mkv" => "video/x-matroska",
+        ".mp3" => "audio/mpeg",
         ".wav" => "audio/wav",
+        ".m4a" => "audio/mp4",
+        ".aac" => "audio/aac",
         _ => "application/octet-stream",
     };
 
@@ -599,15 +621,32 @@ public sealed class MainForm : Form
                 case "window:drag":
                     BeginWindowDrag();
                     break;
+                case "panel:dock-target":
+                    UpdatePanelDockTarget(document.RootElement);
+                    break;
+                case "panel:dock":
+                    DockDetachedPanel(ReadPanelId(document.RootElement));
+                    break;
+                case "panel:focus":
+                    FocusDetachedPanel(ReadPanelId(document.RootElement));
+                    break;
+                case "panel:open-failed":
+                    PostMessage(new
+                    {
+                        type = "workspace:error",
+                        code = "DETACHED_PANEL_OPEN_FAILED",
+                        message = "Không thể mở cửa sổ riêng. Hãy thử lại.",
+                    });
+                    break;
                 case "ui:error":
                     AppendFrontendDiagnostic(document.RootElement);
                     break;
                 case "video:open":
-                {
-                    var message = document.RootElement.Clone();
-                    QueueModalOperation(() => OpenVideoAsync(message));
-                    break;
-                }
+                    {
+                        var message = document.RootElement.Clone();
+                        QueueModalOperation(() => OpenVideoAsync(message));
+                        break;
+                    }
                 case "video:import:cancel":
                     _workspaceCoordinator.CancelImport();
                     break;
@@ -654,6 +693,15 @@ public sealed class MainForm : Form
                 case "project:audio-settings:update":
                     await UpdateAudioSettingsAsync(document.RootElement);
                     break;
+                case "project:background-music:settings:update":
+                    await UpdateBackgroundMusicSettingsAsync(document.RootElement);
+                    break;
+                case "background-music:select":
+                    QueueModalOperation(SelectBackgroundMusicAsync);
+                    break;
+                case "background-music:remove":
+                    await RemoveBackgroundMusicAsync();
+                    break;
                 case "project:voice-settings:update":
                     await UpdateVoiceSettingsAsync(document.RootElement);
                     break;
@@ -678,6 +726,12 @@ public sealed class MainForm : Form
                 case "project:subtitle-removal:update":
                     await UpdateOriginalSubtitleRemovalAsync(document.RootElement);
                     break;
+                case "project:ocr-region:update":
+                    await UpdateOcrRegionAsync(document.RootElement);
+                    break;
+                case "ocr:preview":
+                    await PreviewOcrAsync(document.RootElement);
+                    break;
                 case "project:video-transform:update":
                     await UpdateVideoTransformAsync(document.RootElement);
                     break;
@@ -694,7 +748,7 @@ public sealed class MainForm : Form
                     await TranscribeAsync();
                     break;
                 case "job:ocr":
-                    await RunOcrAsync();
+                    await RunOcrAsync(document.RootElement);
                     break;
                 case "job:translate":
                     await TranslateAsync(document.RootElement);
@@ -1106,22 +1160,55 @@ public sealed class MainForm : Form
 
     private void ToggleMaximize()
     {
-        if (WindowState == FormWindowState.Maximized)
+        if (_isMainWindowMaximized)
         {
-            WindowState = FormWindowState.Normal;
+            RestoreMainWindow();
         }
         else
         {
-            MaximizedBounds = Screen.FromHandle(Handle).WorkingArea;
-            WindowState = FormWindowState.Maximized;
+            MaximizeMainWindow();
         }
 
         SendWindowState();
     }
 
+    private void MaximizeMainWindow()
+    {
+        if (WindowState == FormWindowState.Minimized)
+        {
+            WindowState = FormWindowState.Normal;
+        }
+
+        _mainWindowRestoreBounds = Bounds;
+        _isMainWindowMaximized = true;
+
+        // A borderless WinForms window can receive an invalid native placement
+        // when WindowState.Maximized is mixed with WebView2 child windows. Apply
+        // the monitor working area directly and keep the native state Normal so
+        // Windows cannot accidentally send the app to the taskbar.
+        var workingArea = Screen.FromRectangle(Bounds).WorkingArea;
+        SetBounds(
+            workingArea.Left,
+            workingArea.Top,
+            workingArea.Width,
+            workingArea.Height,
+            BoundsSpecified.All);
+    }
+
+    private void RestoreMainWindow()
+    {
+        _isMainWindowMaximized = false;
+        if (_mainWindowRestoreBounds.Width <= 0 || _mainWindowRestoreBounds.Height <= 0)
+        {
+            return;
+        }
+
+        Bounds = _mainWindowRestoreBounds;
+    }
+
     private void BeginWindowDrag()
     {
-        if (WindowState == FormWindowState.Maximized)
+        if (_isMainWindowMaximized)
         {
             ToggleMaximize();
         }
@@ -1205,9 +1292,14 @@ public sealed class MainForm : Form
 
         try
         {
+            var ocrProcessingProfile = message.TryGetProperty("ocrProcessingProfile", out var profileElement)
+                && profileElement.ValueKind == JsonValueKind.String
+                ? profileElement.GetString()
+                : null;
             var state = await _workspaceCoordinator.UpdateLanguageSettingsAsync(
                 sourceLanguageCode,
                 ocrLanguageCode,
+                ocrProcessingProfile,
                 _lifetimeCancellation.Token);
             PostMessage(new { type = "project:state", project = state });
         }
@@ -1515,6 +1607,101 @@ public sealed class MainForm : Form
         }
     }
 
+    private async Task UpdateBackgroundMusicSettingsAsync(JsonElement message)
+    {
+        if (!TryGetBoolean(message, "enabled", out var enabled)
+            || !TryGetFiniteDouble(message, "volumePercent", out var volumePercent)
+            || !TryGetBoolean(message, "loopEnabled", out var loopEnabled)
+            || !TryGetFiniteDouble(message, "startSeconds", out var startSeconds)
+            || !TryGetFiniteDouble(message, "trimStartSeconds", out var trimStartSeconds)
+            || !TryGetFiniteDouble(message, "fadeInSeconds", out var fadeInSeconds)
+            || !TryGetFiniteDouble(message, "fadeOutSeconds", out var fadeOutSeconds)
+            || !TryGetBoolean(message, "duckingEnabled", out var duckingEnabled))
+        {
+            PostWorkspaceError("BACKGROUND_MUSIC_SETTINGS_INVALID", "Thiết lập nhạc nền không hợp lệ.");
+            return;
+        }
+
+        try
+        {
+            var state = await _workspaceCoordinator.UpdateBackgroundMusicSettingsAsync(
+                enabled,
+                volumePercent,
+                loopEnabled,
+                startSeconds,
+                trimStartSeconds,
+                fadeInSeconds,
+                fadeOutSeconds,
+                duckingEnabled,
+                _lifetimeCancellation.Token);
+            PostMessage(new { type = "project:state", project = state });
+        }
+        catch (Exception exception)
+        {
+            HandleWorkspaceException(exception);
+        }
+    }
+
+    private async Task SelectBackgroundMusicAsync()
+    {
+        if (_workspaceCoordinator.CurrentProject is null)
+        {
+            PostWorkspaceError("PROJECT_REQUIRED", "Hãy tạo hoặc mở một dự án trước khi chọn nhạc nền.");
+            return;
+        }
+
+        using var dialog = new OpenFileDialog
+        {
+            Title = "Chọn nhạc nền",
+            Filter = "Âm thanh được hỗ trợ|*.mp3;*.wav;*.m4a;*.aac|Tất cả tệp|*.*",
+            CheckFileExists = true,
+            Multiselect = false,
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+        {
+            PostMessage(new { type = "background-music:cancelled" });
+            return;
+        }
+
+        try
+        {
+            PostMessage(new { type = "background-music:busy", busy = true });
+            var state = await _workspaceCoordinator.ImportBackgroundMusicAsync(
+                dialog.FileName,
+                _lifetimeCancellation.Token);
+            PostMessage(new { type = "project:state", project = state });
+            PostMessage(new { type = "background-music:completed", fileName = state.BackgroundMusic?.FileName });
+        }
+        catch (Exception exception)
+        {
+            HandleWorkspaceException(exception);
+        }
+        finally
+        {
+            PostMessage(new { type = "background-music:busy", busy = false });
+        }
+    }
+
+    private async Task RemoveBackgroundMusicAsync()
+    {
+        try
+        {
+            PostMessage(new { type = "background-music:busy", busy = true });
+            var state = await _workspaceCoordinator.RemoveBackgroundMusicAsync(
+                _lifetimeCancellation.Token);
+            PostMessage(new { type = "project:state", project = state });
+            PostMessage(new { type = "background-music:removed" });
+        }
+        catch (Exception exception)
+        {
+            HandleWorkspaceException(exception);
+        }
+        finally
+        {
+            PostMessage(new { type = "background-music:busy", busy = false });
+        }
+    }
+
     private void HandleModalOperationException(Exception exception)
     {
         if (exception is OperationCanceledException
@@ -1814,12 +2001,36 @@ public sealed class MainForm : Form
         }
     }
 
-    private async Task RunOcrAsync()
+    private async Task RunOcrAsync(JsonElement message)
     {
+        OcrRegionSettings? selectedRegion = null;
+        if (message.TryGetProperty("ocrRegion", out var regionElement))
+        {
+            if (regionElement.ValueKind != JsonValueKind.Object
+                || !TryGetFiniteDouble(regionElement, "x", out var x)
+                || !TryGetFiniteDouble(regionElement, "y", out var y)
+                || !TryGetFiniteDouble(regionElement, "width", out var width)
+                || !TryGetFiniteDouble(regionElement, "height", out var height))
+            {
+                PostWorkspaceError("OCR_REGION_INVALID", "Vùng quét OCR không hợp lệ.");
+                return;
+            }
+
+            selectedRegion = new OcrRegionSettings
+            {
+                X = x,
+                Y = y,
+                Width = width,
+                Height = height,
+            };
+        }
+
         try
         {
             PostMessage(new { type = "job:busy", operation = "ocr" });
-            var state = await _workspaceCoordinator.RunOcrAsync(_lifetimeCancellation.Token);
+            var state = await _workspaceCoordinator.RunOcrAsync(
+                selectedRegion,
+                _lifetimeCancellation.Token);
             PostMessage(new { type = "project:state", project = state });
         }
         catch (Exception exception)
@@ -1928,6 +2139,7 @@ public sealed class MainForm : Form
         };
         if (dialog.ShowDialog(this) != DialogResult.OK)
         {
+            PostMessage(new { type = "subtitle:cancelled", operation = "import" });
             return;
         }
 
@@ -2059,6 +2271,83 @@ public sealed class MainForm : Form
         }
     }
 
+    private async Task UpdateOcrRegionAsync(JsonElement message)
+    {
+        if (!TryGetFiniteDouble(message, "x", out var x)
+            || !TryGetFiniteDouble(message, "y", out var y)
+            || !TryGetFiniteDouble(message, "width", out var width)
+            || !TryGetFiniteDouble(message, "height", out var height))
+        {
+            PostWorkspaceError("OCR_REGION_INVALID", "Tọa độ vùng quét OCR không hợp lệ.");
+            return;
+        }
+
+        try
+        {
+            var state = await _workspaceCoordinator.UpdateOcrRegionAsync(
+                new OcrRegionSettings
+                {
+                    X = x,
+                    Y = y,
+                    Width = width,
+                    Height = height,
+                },
+                _lifetimeCancellation.Token);
+            PostMessage(new { type = "project:state", project = state });
+        }
+        catch (Exception exception)
+        {
+            HandleWorkspaceException(exception);
+        }
+    }
+
+    private async Task PreviewOcrAsync(JsonElement message)
+    {
+        var requestId = message.TryGetProperty("requestId", out var requestIdElement)
+            && requestIdElement.ValueKind == JsonValueKind.String
+            ? requestIdElement.GetString() ?? string.Empty
+            : string.Empty;
+        if (requestId.Length is < 1 or > 100
+            || !TryGetFiniteDouble(message, "timeSeconds", out var timeSeconds)
+            || !TryGetFiniteDouble(message, "x", out var x)
+            || !TryGetFiniteDouble(message, "y", out var y)
+            || !TryGetFiniteDouble(message, "width", out var width)
+            || !TryGetFiniteDouble(message, "height", out var height))
+        {
+            PostMessage(new
+            {
+                type = "ocr:preview:failed",
+                requestId,
+                message = "Yêu cầu quét thử OCR không hợp lệ.",
+            });
+            return;
+        }
+
+        try
+        {
+            var result = await _workspaceCoordinator.PreviewOcrAsync(
+                timeSeconds,
+                new OcrRegionSettings
+                {
+                    X = x,
+                    Y = y,
+                    Width = width,
+                    Height = height,
+                },
+                _lifetimeCancellation.Token);
+            PostMessage(new { type = "ocr:preview:result", requestId, result });
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            PostMessage(new
+            {
+                type = "ocr:preview:failed",
+                requestId,
+                message = exception.Message,
+            });
+        }
+    }
+
     private async Task ActivateSubtitleTrackAsync(JsonElement message)
     {
         if (!TryGetRequiredString(message, "trackId", out var trackText)
@@ -2165,6 +2454,7 @@ public sealed class MainForm : Form
         };
         if (dialog.ShowDialog(this) != DialogResult.OK)
         {
+            PostMessage(new { type = "subtitle:cancelled", operation = "export" });
             return;
         }
 
@@ -2510,18 +2800,367 @@ public sealed class MainForm : Form
         PostMessage(new
         {
             type = "window:state",
-            maximized = WindowState == FormWindowState.Maximized,
+            maximized = _isMainWindowMaximized,
         });
     }
 
-    private void PostMessage(object payload)
+    private async void OnNewWindowRequested(
+        object? sender,
+        CoreWebView2NewWindowRequestedEventArgs eventArgs)
     {
-        if (_webView.CoreWebView2 is null)
+        var deferral = eventArgs.GetDeferral();
+        DetachedPanelForm? panelForm = null;
+
+        try
+        {
+            eventArgs.Handled = true;
+            if (_webViewEnvironment is null
+                || !TryReadDetachedPanelId(eventArgs.Uri, out var panelId))
+            {
+                return;
+            }
+
+            if (_detachedPanels.TryGetValue(panelId, out var existing))
+            {
+                if (!existing.IsDisposed)
+                {
+                    existing.Show();
+                    existing.Activate();
+                }
+                return;
+            }
+
+            var definition = GetDetachedPanelDefinition(panelId);
+            var initialBounds = ResolveDetachedPanelBounds(
+                panelId,
+                definition.DefaultSize,
+                definition.MinimumSize);
+            panelForm = new DetachedPanelForm(
+                panelId,
+                definition.Title,
+                definition.DefaultSize,
+                definition.MinimumSize,
+                initialBounds,
+                () => GetPanelDockTarget(panelId),
+                SendPanelDockPreview,
+                DockDetachedPanel);
+
+            await panelForm.WebView.EnsureCoreWebView2Async(_webViewEnvironment);
+            ConfigureDetachedPanelWebView(panelForm.WebView.CoreWebView2);
+
+            _detachedPanels[panelId] = panelForm;
+            panelForm.FormClosed += OnDetachedPanelClosed;
+            eventArgs.NewWindow = panelForm.WebView.CoreWebView2;
+            // Do not make a detached panel an owned window of the main form.
+            // Owned forms must stay above their owner, which could cause the
+            // main form to appear lost after a maximize/restore operation.
+            panelForm.Show();
+        }
+        catch (Exception exception)
+        {
+            panelForm?.Dispose();
+            AppendWebViewDiagnostic("detached-panel-open-failed", new
+            {
+                uri = eventArgs.Uri,
+                exception = exception.ToString(),
+            });
+            PostWorkspaceError(
+                "DETACHED_PANEL_OPEN_FAILED",
+                "Không thể mở cửa sổ riêng. Hãy thử lại.");
+        }
+        finally
+        {
+            deferral.Complete();
+        }
+    }
+
+    private void ConfigureDetachedPanelWebView(CoreWebView2 core)
+    {
+        var webRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
+        core.SetVirtualHostNameToFolderMapping(
+            AppHostName,
+            webRoot,
+            CoreWebView2HostResourceAccessKind.DenyCors);
+        core.AddWebResourceRequestedFilter(
+            $"https://{MediaHostName}/video*",
+            CoreWebView2WebResourceContext.All);
+        core.AddWebResourceRequestedFilter(
+            $"https://{MediaHostName}/voice*",
+            CoreWebView2WebResourceContext.All);
+        core.AddWebResourceRequestedFilter(
+            $"https://{MediaHostName}/background-music*",
+            CoreWebView2WebResourceContext.All);
+        core.AddWebResourceRequestedFilter(
+            $"https://{MediaHostName}/thumbnail/*",
+            CoreWebView2WebResourceContext.Image);
+        core.WebResourceRequested += OnMediaResourceRequested;
+        core.WebMessageReceived += OnWebMessageReceived;
+        core.Settings.AreDefaultContextMenusEnabled = false;
+        core.Settings.IsStatusBarEnabled = false;
+        core.Settings.IsZoomControlEnabled = false;
+#if DEBUG
+        core.Settings.AreDevToolsEnabled = true;
+        core.Settings.AreBrowserAcceleratorKeysEnabled = true;
+#else
+        core.Settings.AreDevToolsEnabled = false;
+        core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+#endif
+        core.NavigationStarting += (_, args) =>
+        {
+            if (!Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri)
+                || !string.Equals(uri.Host, AppHostName, StringComparison.OrdinalIgnoreCase))
+            {
+                args.Cancel = true;
+            }
+        };
+        core.NewWindowRequested += (_, args) => args.Handled = true;
+    }
+
+    private void UpdatePanelDockTarget(JsonElement message)
+    {
+        var panelId = ReadPanelId(message);
+        if (panelId is null
+            || !TryReadFiniteDouble(message, "x", out var x)
+            || !TryReadFiniteDouble(message, "y", out var y)
+            || !TryReadFiniteDouble(message, "width", out var width)
+            || !TryReadFiniteDouble(message, "height", out var height)
+            || !TryReadFiniteDouble(message, "viewportWidth", out var viewportWidth)
+            || !TryReadFiniteDouble(message, "viewportHeight", out var viewportHeight)
+            || viewportWidth <= 0
+            || viewportHeight <= 0
+            || width <= 0
+            || height <= 0)
         {
             return;
         }
 
-        _webView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(payload, _jsonOptions));
+        var scaleX = _webView.ClientSize.Width / viewportWidth;
+        var scaleY = _webView.ClientSize.Height / viewportHeight;
+        _panelDockTargets[panelId] = new Rectangle(
+            (int)Math.Round(x * scaleX),
+            (int)Math.Round(y * scaleY),
+            Math.Max(1, (int)Math.Round(width * scaleX)),
+            Math.Max(1, (int)Math.Round(height * scaleY)));
+    }
+
+    private Rectangle? GetPanelDockTarget(string panelId)
+    {
+        if (WindowState == FormWindowState.Minimized
+            || !_panelDockTargets.TryGetValue(panelId, out var clientTarget))
+        {
+            return null;
+        }
+
+        return new Rectangle(_webView.PointToScreen(clientTarget.Location), clientTarget.Size);
+    }
+
+    private void SendPanelDockPreview(string panelId, bool active)
+    {
+        PostMessage(new
+        {
+            type = "panel:dock-preview",
+            panelId,
+            active,
+        });
+    }
+
+    private void DockDetachedPanel(string? panelId)
+    {
+        if (panelId is null
+            || !_detachedPanels.TryGetValue(panelId, out var panelForm)
+            || panelForm.IsDisposed
+            || panelForm.Disposing)
+        {
+            return;
+        }
+
+        panelForm.Close();
+    }
+
+    private void FocusDetachedPanel(string? panelId)
+    {
+        if (panelId is null
+            || !_detachedPanels.TryGetValue(panelId, out var panelForm)
+            || panelForm.IsDisposed
+            || panelForm.Disposing)
+        {
+            return;
+        }
+
+        if (panelForm.WindowState == FormWindowState.Minimized)
+        {
+            panelForm.WindowState = FormWindowState.Normal;
+        }
+        panelForm.Show();
+        panelForm.Activate();
+    }
+
+    private void OnDetachedPanelClosed(object? sender, FormClosedEventArgs eventArgs)
+    {
+        if (sender is not DetachedPanelForm panelForm)
+        {
+            return;
+        }
+
+        panelForm.FormClosed -= OnDetachedPanelClosed;
+        var bounds = panelForm.WindowState == FormWindowState.Normal
+            ? panelForm.Bounds
+            : panelForm.RestoreBounds;
+        _detachedPanelBoundsStore.Save(panelForm.PanelId, bounds);
+        _detachedPanels.Remove(panelForm.PanelId);
+        SendPanelDockPreview(panelForm.PanelId, false);
+
+        if (!_shutdownStarted)
+        {
+            PostMessage(new
+            {
+                type = "panel:docked",
+                panelId = panelForm.PanelId,
+            });
+        }
+    }
+
+    private Rectangle ResolveDetachedPanelBounds(
+        string panelId,
+        Size defaultSize,
+        Size minimumSize)
+    {
+        if (_detachedPanelBoundsStore.TryGet(panelId, out var storedBounds))
+        {
+            return ClampDetachedPanelBounds(storedBounds, minimumSize);
+        }
+
+        var target = GetPanelDockTarget(panelId);
+        var desiredSize = target is null
+            ? defaultSize
+            : new Size(
+                Math.Max(defaultSize.Width, target.Value.Width),
+                Math.Max(defaultSize.Height, target.Value.Height));
+        var origin = target?.Location ?? new Point(Left + 56, Top + 56);
+        origin.Offset(28, 28);
+
+        var screen = Screen.FromPoint(origin).WorkingArea;
+        desiredSize.Width = Math.Min(desiredSize.Width, screen.Width);
+        desiredSize.Height = Math.Min(desiredSize.Height, screen.Height);
+        origin.X = Math.Clamp(origin.X, screen.Left, screen.Right - desiredSize.Width);
+        origin.Y = Math.Clamp(origin.Y, screen.Top, screen.Bottom - desiredSize.Height);
+        return new Rectangle(origin, desiredSize);
+    }
+
+    private static Rectangle ClampDetachedPanelBounds(Rectangle bounds, Size minimumSize)
+    {
+        var visibleScreen = Screen.AllScreens.FirstOrDefault(screen =>
+            Rectangle.Intersect(screen.WorkingArea, bounds) is { Width: >= 80, Height: >= 60 });
+        var screen = visibleScreen?.WorkingArea ?? Screen.PrimaryScreen?.WorkingArea
+            ?? new Rectangle(0, 0, 1280, 720);
+        var width = Math.Clamp(bounds.Width, minimumSize.Width, screen.Width);
+        var height = Math.Clamp(bounds.Height, minimumSize.Height, screen.Height);
+        var x = Math.Clamp(bounds.X, screen.Left, screen.Right - width);
+        var y = Math.Clamp(bounds.Y, screen.Top, screen.Bottom - height);
+        return new Rectangle(x, y, width, height);
+    }
+
+    private static bool TryReadDetachedPanelId(string uriText, out string panelId)
+    {
+        panelId = string.Empty;
+        if (!Uri.TryCreate(uriText, UriKind.Absolute, out var uri)
+            || !string.Equals(uri.Host, AppHostName, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(uri.AbsolutePath, DetachedPanelHostPath, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        foreach (var pair in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = pair.Split('=', 2);
+            if (parts.Length == 2
+                && string.Equals(parts[0], "detachedPanel", StringComparison.OrdinalIgnoreCase))
+            {
+                var candidate = Uri.UnescapeDataString(parts[1]);
+                if (IsKnownPanelId(candidate))
+                {
+                    panelId = candidate;
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static string? ReadPanelId(JsonElement message)
+    {
+        if (!message.TryGetProperty("panelId", out var value)
+            || value.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
+
+        var panelId = value.GetString();
+        return panelId is not null && IsKnownPanelId(panelId) ? panelId : null;
+    }
+
+    private static bool TryReadFiniteDouble(JsonElement message, string propertyName, out double value)
+    {
+        value = 0;
+        return message.TryGetProperty(propertyName, out var property)
+            && property.TryGetDouble(out value)
+            && double.IsFinite(value);
+    }
+
+    private static bool TryGetBoolean(JsonElement message, string propertyName, out bool value)
+    {
+        value = false;
+        if (!message.TryGetProperty(propertyName, out var element)
+            || element.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            return false;
+        }
+
+        value = element.GetBoolean();
+        return true;
+    }
+
+    private static bool IsKnownPanelId(string panelId) => panelId is
+        "settings" or "preview" or "subtitles" or "timeline";
+
+    private static (string Title, Size DefaultSize, Size MinimumSize) GetDetachedPanelDefinition(
+        string panelId) => panelId switch
+        {
+            "settings" => ("Thiết lập", new Size(520, 720), new Size(380, 480)),
+            "preview" => ("Xem trước video", new Size(900, 680), new Size(520, 400)),
+            "subtitles" => ("Phụ đề và thuộc tính", new Size(560, 720), new Size(420, 480)),
+            "timeline" => ("Timeline", new Size(1180, 460), new Size(720, 320)),
+            _ => throw new ArgumentOutOfRangeException(nameof(panelId)),
+        };
+
+    private void PostMessage(object payload)
+    {
+        var json = JsonSerializer.Serialize(payload, _jsonOptions);
+        TryPostWebMessage(_webView, json);
+        foreach (var panelForm in _detachedPanels.Values.ToArray())
+        {
+            if (!panelForm.IsDisposed && !panelForm.Disposing)
+            {
+                TryPostWebMessage(panelForm.WebView, json);
+            }
+        }
+    }
+
+    private static void TryPostWebMessage(WebView2 webView, string json)
+    {
+        try
+        {
+            webView.CoreWebView2?.PostWebMessageAsJson(json);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException
+            or ObjectDisposedException
+            or COMException)
+        {
+#if DEBUG
+            System.Diagnostics.Debug.WriteLine(exception);
+#endif
+        }
     }
 
     private void PostFromAnyThread(object payload, bool includeProjectState = false)
@@ -2573,6 +3212,10 @@ public sealed class MainForm : Form
         }
 
         _shutdownStarted = true;
+        foreach (var panelForm in _detachedPanels.Values.ToArray())
+        {
+            panelForm.Close();
+        }
         _sessionTimer.Stop();
         _lifetimeCancellation.Cancel();
         _ffmpegInstallCancellation?.Cancel();
@@ -2631,7 +3274,9 @@ public sealed class MainForm : Form
 
     protected override void WndProc(ref Message message)
     {
-        if (message.Msg == WmNcHitTest && WindowState == FormWindowState.Normal)
+        if (message.Msg == WmNcHitTest
+            && WindowState == FormWindowState.Normal
+            && !_isMainWindowMaximized)
         {
             base.WndProc(ref message);
 

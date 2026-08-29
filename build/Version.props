@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <ToolVietSubVersion>1.0.0</ToolVietSubVersion>
+    <Version>$(ToolVietSubVersion)</Version>
+    <InformationalVersion>$(ToolVietSubVersion)</InformationalVersion>
+    <Product>TOOL VIETSUB Studio</Product>
+    <Company>TOOL VIETSUB</Company>
+  </PropertyGroup>
+</Project>

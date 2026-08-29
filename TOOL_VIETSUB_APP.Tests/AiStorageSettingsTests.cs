@@ -207,7 +207,7 @@ public sealed class AiStorageSettingsTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(sourceFile)!);
         await File.WriteAllBytesAsync(sourceFile, [4, 3, 2, 1]);
 
-        var stagingRoot = Path.Combine(destination, ".tool-vietsub-migration");
+        var stagingRoot = Path.Combine(destination, AiStorageService.MigrationDirectoryName);
         var stagedFile = Path.Combine(stagingRoot, "Runtimes", "Language", "python", "runtime.bin");
         Directory.CreateDirectory(Path.GetDirectoryName(stagedFile)!);
         await File.WriteAllBytesAsync(stagedFile, [4, 3, 2, 1]);
@@ -260,7 +260,7 @@ public sealed class AiStorageSettingsTests : IDisposable
             progress,
             cancellation.Token));
 
-        var stagingRoot = Path.Combine(destination, ".tool-vietsub-migration");
+        var stagingRoot = Path.Combine(destination, AiStorageService.MigrationDirectoryName);
         Assert.Equal(originalRoot, paths.AiRootDirectory);
         Assert.Null(AiStorageSettingsStore.TryLoad(appRoot));
         Assert.True(File.Exists(Path.Combine(stagingRoot, "migration.json")));
@@ -287,7 +287,7 @@ public sealed class AiStorageSettingsTests : IDisposable
         var destination = Path.GetFullPath(Path.Combine(_root, "discard-destination"));
         var paths = new AppPaths(appRoot);
         var sourceRoot = paths.AiRootDirectory;
-        var stagingRoot = Path.Combine(destination, ".tool-vietsub-migration");
+        var stagingRoot = Path.Combine(destination, AiStorageService.MigrationDirectoryName);
         Directory.CreateDirectory(stagingRoot);
         await File.WriteAllTextAsync(
             Path.Combine(stagingRoot, "migration.json"),
@@ -320,7 +320,7 @@ public sealed class AiStorageSettingsTests : IDisposable
         var destination = Path.Combine(_root, "conflict-destination");
         var paths = new AppPaths(appRoot);
         var originalRoot = paths.AiRootDirectory;
-        var stagingRoot = Path.Combine(destination, ".tool-vietsub-migration");
+        var stagingRoot = Path.Combine(destination, AiStorageService.MigrationDirectoryName);
         var foreignFile = Path.Combine(stagingRoot, "keep.txt");
         Directory.CreateDirectory(stagingRoot);
         await File.WriteAllTextAsync(foreignFile, "user data");

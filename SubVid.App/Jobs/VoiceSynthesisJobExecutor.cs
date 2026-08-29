@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using SubVid.App.Core;
 using SubVid.App.LocalAi;
@@ -30,6 +31,7 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
         Func<JobProgressUpdate, ValueTask> reportProgress,
         CancellationToken cancellationToken)
     {
+        var executionStopwatch = Stopwatch.StartNew();
         SubtitleDocument track;
         try
         {
@@ -76,10 +78,25 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
             track.Cues,
             _project.Settings.VoicePhraseGapMilliseconds,
             _project.Settings.VoicePhraseMaximumDurationSeconds);
-        var forcePhraseRegeneration = bool.TryParse(
+        var forcePhraseRegenerationRequested = bool.TryParse(
             job.Parameters.GetValueOrDefault(ForcePhraseRegenerationParameter),
             out var forceRegeneration)
             && forceRegeneration;
+        // A user-requested full regeneration applies to the first attempt only.
+        // Retries and resume operations must reuse artifacts already completed by
+        // that regeneration attempt.
+        var forcePhraseRegeneration = forcePhraseRegenerationRequested
+            && job.AttemptCount <= 1;
+        await using var checkpointStore = new VoiceSynthesisCheckpointStore(
+            _paths,
+            _project.ProjectId,
+            track.TrackId,
+            track.Revision);
+        if (forcePhraseRegeneration)
+        {
+            await checkpointStore.DeleteAsync();
+        }
+        var checkpointState = await checkpointStore.LoadAsync(cancellationToken);
         job.VoiceMetrics = new VoiceSynthesisJobMetrics
         {
             TotalCharacters = cues.Sum(cue => cue.TranslatedText.Trim().Length),
@@ -90,18 +107,35 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
         var pending = new List<VoiceSynthesisUnit>();
         var completed = 0;
         var cacheMetadataChanged = false;
+        var retainedArtifacts = new HashSet<LocalMediaReference>(ReferenceEqualityComparer.Instance);
+        var cachedPhrasesById = _project.AudioTracks
+            .Where(item => item.Role == "VOICE_PHRASE"
+                && item.VoicePhraseId is not null
+                && SubtitleTrackResolver.ArtifactMatches(item, track))
+            .GroupBy(item => item.VoicePhraseId!, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.Last(), StringComparer.Ordinal);
+        var cachedCuesById = _project.AudioTracks
+            .Where(item => item.Role == "VOICE_CUE"
+                && item.CueId.HasValue
+                && SubtitleTrackResolver.ArtifactMatches(item, track))
+            .GroupBy(item => item.CueId!.Value)
+            .ToDictionary(group => group.Key, group => group.Last());
         foreach (var phrase in phrases)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var phraseUnit = CreatePhraseUnit(phrase);
+            var restoredPhrase = RestoreCheckpointArtifact(checkpointState, phraseUnit, track);
+            if (restoredPhrase is not null)
+            {
+                cacheMetadataChanged = true;
+                cachedPhrasesById[phrase.PhraseId] = restoredPhrase;
+            }
             var shouldSynthesizePhrase = _project.Settings.VoicePhraseSynthesisEnabled
                 && phrase.Cues.Count > 1;
             var cachedPhrase = shouldSynthesizePhrase
-                ? _project.AudioTracks.LastOrDefault(item =>
-                    item.Role == "VOICE_PHRASE"
-                    && string.Equals(item.VoicePhraseId, phrase.PhraseId, StringComparison.Ordinal)
-                    && item.ContentFingerprint == phraseUnit.Fingerprint
-                    && SubtitleTrackResolver.ArtifactMatches(item, track))
+                && cachedPhrasesById.TryGetValue(phrase.PhraseId, out var phraseArtifact)
+                && string.Equals(phraseArtifact.ContentFingerprint, phraseUnit.Fingerprint, StringComparison.Ordinal)
+                ? phraseArtifact
                 : null;
             if (shouldSynthesizePhrase)
             {
@@ -109,19 +143,13 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
                     && cachedPhrase is not null
                     && await IsCachedMediaValidAsync(cachedPhrase, cancellationToken))
                 {
-                    var removedCueTracks = _project.AudioTracks.RemoveAll(item =>
-                        item.Role == "VOICE_CUE"
-                        && item.SourceSubtitleTrackId == track.TrackId
-                        && item.CueId is Guid cueId
-                        && phrase.Cues.Any(cue => cue.CueId == cueId));
-                    cacheMetadataChanged |= removedCueTracks > 0;
+                    retainedArtifacts.Add(cachedPhrase);
                     completed += phrase.Cues.Count;
                     continue;
                 }
 
                 if (!forcePhraseRegeneration && cachedPhrase is not null)
                 {
-                    _project.AudioTracks.Remove(cachedPhrase);
                     cacheMetadataChanged = true;
                 }
 
@@ -135,22 +163,28 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
             foreach (var cue in phrase.Cues)
             {
                 var cueUnit = CreateCueUnit(cue);
-                var cachedCue = _project.AudioTracks.LastOrDefault(item =>
-                    item.Role == "VOICE_CUE"
-                    && item.CueId == cue.CueId
-                    && item.ContentFingerprint == cueUnit.Fingerprint
-                    && SubtitleTrackResolver.ArtifactMatches(item, track));
+                var restoredCue = RestoreCheckpointArtifact(checkpointState, cueUnit, track);
+                if (restoredCue is not null)
+                {
+                    cacheMetadataChanged = true;
+                    cachedCuesById[cue.CueId] = restoredCue;
+                }
+                var cachedCue = cachedCuesById.TryGetValue(cue.CueId, out var cueArtifact)
+                    && string.Equals(cueArtifact.ContentFingerprint, cueUnit.Fingerprint, StringComparison.Ordinal)
+                    ? cueArtifact
+                    : null;
                 if (!forcePhraseRegeneration
                     && cachedCue is not null
                     && await IsCachedMediaValidAsync(cachedCue, cancellationToken))
                 {
+                    retainedArtifacts.Add(cachedCue);
                     completed++;
                     continue;
                 }
 
                 if (!forcePhraseRegeneration && cachedCue is not null)
                 {
-                    _project.AudioTracks.Remove(cachedCue);
+                    cacheMetadataChanged = true;
                 }
 
                 missingCueUnits.Add(cueUnit);
@@ -168,6 +202,11 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
         job.VoiceMetrics.CompletedCues = completed;
         if (pending.Count == 0)
         {
+            cacheMetadataChanged |= NormalizeVoiceArtifacts(track, retainedArtifacts) > 0;
+            job.VoiceMetrics.ElapsedSeconds = executionStopwatch.Elapsed.TotalSeconds;
+            job.VoiceMetrics.AverageMillisecondsPerCue = completed > 0
+                ? executionStopwatch.Elapsed.TotalMilliseconds / completed
+                : 0;
             if (cacheMetadataChanged)
             {
                 await _workspace.SaveAsync(_project, cancellationToken);
@@ -177,7 +216,9 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
                 "SYNTHESIZE_VOICE",
                 100,
                 100,
-                $"Đã dùng lại cache cho {completed} đoạn giọng Việt."));
+                $"Đã dùng lại cache cho {completed} đoạn giọng Việt.",
+                ManifestOnly: true));
+            await checkpointStore.DeleteAsync();
             return;
         }
 
@@ -188,11 +229,14 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
                 "SYNTHESIZE_VOICE",
                 cachedPercent,
                 cachedPercent,
-                $"Đã dùng lại {completed} đoạn giọng từ cache."));
+                $"Đã dùng lại {completed} đoạn giọng từ cache.",
+                ManifestOnly: true));
         }
 
         cancellationToken.ThrowIfCancellationRequested();
         var unitsByRequestId = pending.ToDictionary(unit => unit.RequestId);
+        using var providerCheckpointGate = new SemaphoreSlim(1, 1);
+        using var artifactPersistenceGate = new SemaphoreSlim(1, 1);
         var requests = pending.Select(unit =>
         {
             var partialPath = _paths.GetProjectPath(
@@ -205,23 +249,39 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
             }
 
             var checkpointPrefix = GetCheckpointPrefix(unit.RequestId);
+            var durableProvider = checkpointState.FindProvider(unit.RequestId, unit.Fingerprint);
             var providerCheckpoint = unit.Voice.Engine == LocalVoiceEngines.Fpt
                 ? new VoiceProviderCheckpoint(
-                    job.Parameters.GetValueOrDefault(checkpointPrefix + "requestId"),
-                    job.Parameters.GetValueOrDefault(checkpointPrefix + "resultUrl"),
+                    durableProvider?.RequestId
+                        ?? job.Parameters.GetValueOrDefault(checkpointPrefix + "requestId"),
+                    durableProvider?.ResultUrl
+                        ?? job.Parameters.GetValueOrDefault(checkpointPrefix + "resultUrl"),
                     async (requestId, resultUrl, token) =>
                     {
-                        var wasSubmitted = !string.IsNullOrWhiteSpace(resultUrl)
-                            && !job.Parameters.ContainsKey(checkpointPrefix + "resultUrl");
-                        SetOrRemove(job.Parameters, checkpointPrefix + "requestId", requestId);
-                        SetOrRemove(job.Parameters, checkpointPrefix + "resultUrl", resultUrl);
-                        if (wasSubmitted)
+                        await providerCheckpointGate.WaitAsync(token);
+                        try
                         {
-                            job.VoiceMetrics.ApiRequests++;
-                            job.VoiceMetrics.SubmittedCharacters += unit.Text.Length;
-                        }
+                            var wasSubmitted = !string.IsNullOrWhiteSpace(resultUrl)
+                                && !job.Parameters.ContainsKey(checkpointPrefix + "resultUrl");
+                            SetOrRemove(job.Parameters, checkpointPrefix + "requestId", requestId);
+                            SetOrRemove(job.Parameters, checkpointPrefix + "resultUrl", resultUrl);
+                            if (wasSubmitted)
+                            {
+                                job.VoiceMetrics.ApiRequests++;
+                                job.VoiceMetrics.SubmittedCharacters += unit.Text.Length;
+                            }
 
-                        await _workspace.SaveAsync(_project, token);
+                            await checkpointStore.AppendProviderAsync(
+                                unit.RequestId,
+                                unit.Fingerprint,
+                                requestId,
+                                resultUrl,
+                                token);
+                        }
+                        finally
+                        {
+                            providerCheckpointGate.Release();
+                        }
                     })
                 : null;
             return new VoiceSynthesisRequest(
@@ -237,82 +297,101 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
                 unit.Cues.Select(cue => cue.CueId).ToArray());
         }).ToArray();
 
+        var lastProgressMessageAt = DateTime.MinValue;
+        var persistenceSeconds = 0d;
+        var generationProgressStopwatch = Stopwatch.StartNew();
         async ValueTask PersistCompletedAsync(VoiceSynthesisRequest request)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var unit = unitsByRequestId[request.CueId];
-            var relativeOutput = unit.IsPhrase
-                ? Path.Combine("voice", track.TrackId.ToString("N"), $"revision-{track.Revision}", $"phrase-{unit.PhraseId}.wav")
-                : Path.Combine("voice", track.TrackId.ToString("N"), $"revision-{track.Revision}", $"cue-{unit.Cues[0].CueId:N}.wav");
-            var outputPath = _paths.GetProjectPath(_project.ProjectId, relativeOutput);
-            Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
-            File.Move(request.OutputPath, outputPath, overwrite: true);
-            var file = new FileInfo(outputPath);
-            var wave = WaveFileMetadata.Read(outputPath);
-            var sha = await CalculateHashAsync(outputPath, cancellationToken);
-            if (unit.IsPhrase)
+            await artifactPersistenceGate.WaitAsync(cancellationToken);
+            var persistenceStopwatch = Stopwatch.StartNew();
+            try
             {
-                _project.AudioTracks.RemoveAll(item =>
-                    item.SourceSubtitleTrackId == track.TrackId
-                    && ((item.Role == "VOICE_PHRASE"
-                        && string.Equals(item.VoicePhraseId, unit.PhraseId, StringComparison.Ordinal))
-                    || (item.Role == "VOICE_CUE"
-                        && item.CueId is Guid cueId
-                        && unit.Cues.Any(cue => cue.CueId == cueId))));
-            }
-            else
-            {
-                _project.AudioTracks.RemoveAll(item =>
-                    item.Role == "VOICE_CUE"
-                    && item.SourceSubtitleTrackId == track.TrackId
-                    && item.CueId == unit.Cues[0].CueId);
-            }
-
-            _project.AudioTracks.Add(new LocalMediaReference
-            {
-                CueId = unit.IsPhrase ? null : unit.Cues[0].CueId,
-                CueIds = unit.Cues.Select(cue => cue.CueId).ToList(),
-                VoicePhraseId = unit.PhraseId,
-                Role = unit.IsPhrase ? "VOICE_PHRASE" : "VOICE_CUE",
-                ImportMode = "GENERATED",
-                WorkspaceRelativePath = relativeOutput,
-                FileName = file.Name,
-                SizeBytes = file.Length,
-                Sha256 = sha,
-                ContentFingerprint = unit.Fingerprint,
-                SourceSubtitleTrackId = track.TrackId,
-                SourceSubtitleTrackRevision = track.Revision,
-                ArtifactStatus = SubtitleArtifactStatuses.Ready,
-                IsStale = false,
-                SourceLastWriteAtUtc = file.LastWriteTimeUtc,
-                Metadata = new MediaMetadata
+                cancellationToken.ThrowIfCancellationRequested();
+                var unit = unitsByRequestId[request.CueId];
+                var relativeOutput = unit.IsPhrase
+                    ? Path.Combine("voice", track.TrackId.ToString("N"), $"revision-{track.Revision}", $"phrase-{unit.PhraseId}.wav")
+                    : Path.Combine("voice", track.TrackId.ToString("N"), $"revision-{track.Revision}", $"cue-{unit.Cues[0].CueId:N}.wav");
+                var outputPath = _paths.GetProjectPath(_project.ProjectId, relativeOutput);
+                Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+                File.Move(request.OutputPath, outputPath, overwrite: true);
+                var file = new FileInfo(outputPath);
+                var wave = WaveFileMetadata.Read(outputPath);
+                var sha = await CalculateHashAsync(outputPath, cancellationToken);
+                var artifact = new LocalMediaReference
                 {
-                    DurationSeconds = wave.DurationSeconds,
-                    HasAudio = true,
-                    AudioTrackCount = 1,
-                    AudioCodec = "pcm_s16le",
-                    AudioChannels = wave.Channels,
-                    AudioSampleRate = wave.SampleRate,
-                    Container = "wav",
-                },
-            });
+                    CueId = unit.IsPhrase ? null : unit.Cues[0].CueId,
+                    CueIds = unit.Cues.Select(cue => cue.CueId).ToList(),
+                    VoicePhraseId = unit.PhraseId,
+                    Role = unit.IsPhrase ? "VOICE_PHRASE" : "VOICE_CUE",
+                    ImportMode = "GENERATED",
+                    WorkspaceRelativePath = relativeOutput,
+                    FileName = file.Name,
+                    SizeBytes = file.Length,
+                    Sha256 = sha,
+                    ContentFingerprint = unit.Fingerprint,
+                    SourceSubtitleTrackId = track.TrackId,
+                    SourceSubtitleTrackRevision = track.Revision,
+                    ArtifactStatus = SubtitleArtifactStatuses.Ready,
+                    IsStale = false,
+                    SourceLastWriteAtUtc = file.LastWriteTimeUtc,
+                    Metadata = new MediaMetadata
+                    {
+                        DurationSeconds = wave.DurationSeconds,
+                        HasAudio = true,
+                        AudioTrackCount = 1,
+                        AudioCodec = "pcm_s16le",
+                        AudioChannels = wave.Channels,
+                        AudioSampleRate = wave.SampleRate,
+                        Container = "wav",
+                    },
+                };
+                _project.AudioTracks.Add(artifact);
+                retainedArtifacts.Add(artifact);
+                await checkpointStore.AppendArtifactAsync(
+                    unit.RequestId,
+                    unit.Fingerprint,
+                    artifact,
+                    cancellationToken);
 
-            var checkpointPrefix = GetCheckpointPrefix(request.CueId);
-            job.Parameters.Remove(checkpointPrefix + "requestId");
-            job.Parameters.Remove(checkpointPrefix + "resultUrl");
-            completed += unit.Cues.Count;
-            job.VoiceMetrics.CompletedCues = Math.Min(cues.Length, completed);
-            await _workspace.SaveAsync(_project, cancellationToken);
-            var percent = Math.Min(100, completed * 100d / cues.Length);
-            await reportProgress(new JobProgressUpdate(
-                "SYNTHESIZE_VOICE",
-                percent,
-                percent,
-                unit.IsPhrase
-                    ? $"Đã tạo cụm giọng tự nhiên {completed}/{cues.Length} câu."
-                    : $"Đã tạo và lưu {completed}/{cues.Length} đoạn giọng Việt."));
+                var checkpointPrefix = GetCheckpointPrefix(request.CueId);
+                job.Parameters.Remove(checkpointPrefix + "requestId");
+                job.Parameters.Remove(checkpointPrefix + "resultUrl");
+                completed += unit.Cues.Count;
+                job.VoiceMetrics.CompletedCues = Math.Min(cues.Length, completed);
+                var percent = Math.Min(100, completed * 100d / cues.Length);
+                var now = DateTime.UtcNow;
+                var includeMessage = completed >= cues.Length
+                    || now - lastProgressMessageAt >= TimeSpan.FromSeconds(5);
+                if (includeMessage)
+                {
+                    lastProgressMessageAt = now;
+                }
+
+                var generatedCues = Math.Max(1, completed - job.VoiceMetrics.CacheHitCues);
+                var cuesPerSecond = generatedCues / Math.Max(0.001, generationProgressStopwatch.Elapsed.TotalSeconds);
+                var remainingSeconds = Math.Max(0, cues.Length - completed) / Math.Max(0.001, cuesPerSecond);
+                var progressSuffix = $" · {cuesPerSecond:0.0} câu/s · còn khoảng {FormatRemainingTime(remainingSeconds)}";
+
+                await reportProgress(new JobProgressUpdate(
+                    "SYNTHESIZE_VOICE",
+                    percent,
+                    percent,
+                    includeMessage
+                        ? unit.IsPhrase
+                            ? $"Đã tạo cụm giọng tự nhiên {completed}/{cues.Length} câu{progressSuffix}."
+                            : $"Đã tạo và lưu {completed}/{cues.Length} đoạn giọng Việt{progressSuffix}."
+                        : null,
+                    ManifestOnly: true,
+                    MinimumPersistenceInterval: TimeSpan.FromSeconds(5)));
+            }
+            finally
+            {
+                persistenceSeconds += persistenceStopwatch.Elapsed.TotalSeconds;
+                artifactPersistenceGate.Release();
+            }
         }
 
+        var synthesisStopwatch = Stopwatch.StartNew();
         try
         {
             if (_synthesizer is IIncrementalVoiceSynthesizer incremental)
@@ -334,6 +413,14 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
         }
         finally
         {
+            synthesisStopwatch.Stop();
+            job.VoiceMetrics.SynthesisSeconds = synthesisStopwatch.Elapsed.TotalSeconds;
+            job.VoiceMetrics.PersistenceSeconds = persistenceSeconds;
+            job.VoiceMetrics.ElapsedSeconds = executionStopwatch.Elapsed.TotalSeconds;
+            var generatedCues = Math.Max(0, job.VoiceMetrics.CompletedCues - job.VoiceMetrics.CacheHitCues);
+            job.VoiceMetrics.AverageMillisecondsPerCue = generatedCues > 0
+                ? synthesisStopwatch.Elapsed.TotalMilliseconds / generatedCues
+                : 0;
             foreach (var request in requests)
             {
                 if (File.Exists(request.OutputPath))
@@ -343,8 +430,10 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
             }
         }
 
+        _ = NormalizeVoiceArtifacts(track, retainedArtifacts);
         job.Steps.Single(item => item.Code == "SYNTHESIZE_VOICE").OutputRelativePath = "voice";
         await _workspace.SaveAsync(_project, cancellationToken);
+        await checkpointStore.DeleteAsync();
     }
 
     private VoiceSynthesisUnit CreateCueUnit(SubtitleCue cue)
@@ -357,8 +446,14 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
             [cue],
             text,
             voice,
-            BuildFingerprint("VOICE-V3", voice, text),
+            BuildCueFingerprint(_project, cue),
             false);
+    }
+
+    internal static string BuildCueFingerprint(ProjectManifest project, SubtitleCue cue)
+    {
+        var voice = LocalVoiceCatalog.Resolve(project, cue);
+        return BuildFingerprint(project, "VOICE-V3", voice, cue.TranslatedText.Trim());
     }
 
     private VoiceSynthesisUnit CreatePhraseUnit(VoicePhrasePlan phrase)
@@ -419,14 +514,68 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
 
         var cachedPath = _paths.GetProjectPath(_project.ProjectId, relativePath);
         var cachedFile = new FileInfo(cachedPath);
-        return cachedFile.Exists
-            && cachedFile.Length == cached.SizeBytes
-            && !string.IsNullOrWhiteSpace(cached.Sha256)
+        if (!cachedFile.Exists || cachedFile.Length != cached.SizeBytes)
+        {
+            return false;
+        }
+
+        // Generated artifacts are immutable inside a revision directory. Size plus
+        // the stored filesystem timestamp is the fast path for thousands of cues;
+        // a timestamp mismatch falls back to SHA-256 for repair/import scenarios.
+        if (cached.SourceLastWriteAtUtc is { } expectedLastWrite
+            && Math.Abs((cachedFile.LastWriteTimeUtc - expectedLastWrite.ToUniversalTime()).TotalMilliseconds) <= 1)
+        {
+            return true;
+        }
+
+        return !string.IsNullOrWhiteSpace(cached.Sha256)
             && string.Equals(
                 await CalculateHashAsync(cachedPath, cancellationToken),
                 cached.Sha256,
                 StringComparison.OrdinalIgnoreCase);
     }
+
+    private LocalMediaReference? RestoreCheckpointArtifact(
+        VoiceSynthesisCheckpointState checkpointState,
+        VoiceSynthesisUnit unit,
+        SubtitleDocument track)
+    {
+        var artifact = checkpointState.FindArtifact(unit.RequestId, unit.Fingerprint);
+        if (artifact is null
+            || artifact.WorkspaceRelativePath is null
+            || artifact.SourceSubtitleTrackId != track.TrackId
+            || artifact.SourceSubtitleTrackRevision != track.Revision
+            || !string.Equals(artifact.ContentFingerprint, unit.Fingerprint, StringComparison.Ordinal)
+            || !string.Equals(
+                artifact.Role,
+                unit.IsPhrase ? "VOICE_PHRASE" : "VOICE_CUE",
+                StringComparison.Ordinal)
+            || (unit.IsPhrase
+                ? !string.Equals(artifact.VoicePhraseId, unit.PhraseId, StringComparison.Ordinal)
+                    || !artifact.CueIds.SequenceEqual(unit.Cues.Select(cue => cue.CueId))
+                : artifact.CueId != unit.Cues[0].CueId))
+        {
+            return null;
+        }
+
+        if (_project.AudioTracks.Any(item =>
+            string.Equals(item.WorkspaceRelativePath, artifact.WorkspaceRelativePath, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(item.ContentFingerprint, artifact.ContentFingerprint, StringComparison.Ordinal)))
+        {
+            return null;
+        }
+
+        _project.AudioTracks.Add(artifact);
+        return artifact;
+    }
+
+    private int NormalizeVoiceArtifacts(
+        SubtitleDocument track,
+        IReadOnlySet<LocalMediaReference> retainedArtifacts) =>
+        _project.AudioTracks.RemoveAll(item =>
+            item.SourceSubtitleTrackId == track.TrackId
+            && item.Role is "VOICE_CUE" or "VOICE_PHRASE"
+            && !retainedArtifacts.Contains(item));
 
     private static async Task<string> CalculateHashAsync(string path, CancellationToken cancellationToken)
     {
@@ -441,6 +590,16 @@ public sealed class VoiceSynthesisJobExecutor : ILocalJobExecutor
     }
 
     private static string GetCheckpointPrefix(Guid requestId) => $"voice.fpt.{requestId:N}.";
+
+    private static string FormatRemainingTime(double totalSeconds)
+    {
+        var duration = TimeSpan.FromSeconds(Math.Max(0, totalSeconds));
+        return duration.TotalHours >= 1
+            ? $"{(int)duration.TotalHours} giờ {duration.Minutes} phút"
+            : duration.TotalMinutes >= 1
+                ? $"{Math.Max(1, (int)Math.Ceiling(duration.TotalMinutes))} phút"
+                : $"{Math.Max(1, (int)Math.Ceiling(duration.TotalSeconds))} giây";
+    }
 
     private static void SetOrRemove(
         IDictionary<string, string> parameters,

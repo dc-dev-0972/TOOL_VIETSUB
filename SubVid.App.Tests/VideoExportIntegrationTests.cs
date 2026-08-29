@@ -389,6 +389,107 @@ public sealed class VideoExportIntegrationTests : IDisposable
     }
 
     [Fact]
+    public void BuildAudioFilter_CanExportOnlyLoopingBackgroundMusic()
+    {
+        var settings = new ProjectSettings
+        {
+            OriginalAudioEnabled = false,
+            VietnameseVoiceEnabled = false,
+            BackgroundMusicEnabled = true,
+            BackgroundMusicVolumePercent = 18,
+            BackgroundMusicLoopEnabled = true,
+            BackgroundMusicStartSeconds = 5,
+            BackgroundMusicTrimStartSeconds = 2,
+            BackgroundMusicFadeInSeconds = 1,
+            BackgroundMusicFadeOutSeconds = 2,
+        };
+
+        var filter = VideoExportJobExecutor.BuildAudioFilter(
+            settings,
+            sourceHasAudio: false,
+            backgroundMusicAvailable: true,
+            outputDurationSeconds: 120,
+            backgroundMusicDurationSeconds: 30);
+
+        Assert.Contains("[1:a:0]aresample=48000,volume=0.18", filter);
+        Assert.Contains("adelay=5000:all=1", filter);
+        Assert.Contains("afade=t=in:st=5:d=1", filter);
+        Assert.Contains("afade=t=out:st=118:d=2", filter);
+        Assert.EndsWith("alimiter=limit=0.95[mixed]", filter);
+        Assert.DoesNotContain("[0:a:0]", filter);
+        Assert.DoesNotContain("[2:a:0]", filter);
+    }
+
+    [Fact]
+    public void BuildAudioFilter_UsesThirdInputAndDucksBedWhenAllTracksAreEnabled()
+    {
+        var settings = new ProjectSettings
+        {
+            OriginalAudioEnabled = true,
+            VietnameseVoiceEnabled = true,
+            BackgroundMusicEnabled = true,
+            BackgroundMusicDuckingEnabled = true,
+        };
+
+        var filter = VideoExportJobExecutor.BuildAudioFilter(
+            settings,
+            sourceHasAudio: true,
+            backgroundMusicAvailable: true,
+            outputDurationSeconds: 300,
+            backgroundMusicDurationSeconds: 60);
+
+        Assert.Contains("[0:a:0]", filter);
+        Assert.Contains("[1:a:0]", filter);
+        Assert.Contains("[2:a:0]", filter);
+        Assert.Contains("[original][music]amix=inputs=2", filter);
+        Assert.Contains("[duckable][sidechain]sidechaincompress", filter);
+        Assert.Contains("[ducked][voice]amix=inputs=2", filter);
+    }
+
+    [Fact]
+    public void BuildAudioFilter_LeavesMusicOutsideDuckingWhenDisabled()
+    {
+        var settings = new ProjectSettings
+        {
+            OriginalAudioEnabled = true,
+            VietnameseVoiceEnabled = true,
+            BackgroundMusicEnabled = true,
+            BackgroundMusicDuckingEnabled = false,
+        };
+
+        var filter = VideoExportJobExecutor.BuildAudioFilter(
+            settings,
+            sourceHasAudio: true,
+            backgroundMusicAvailable: true,
+            outputDurationSeconds: 30,
+            backgroundMusicDurationSeconds: 10);
+
+        Assert.Contains("[original]anull[duckable]", filter);
+        Assert.Contains("[ducked][music][voice]amix=inputs=3", filter);
+    }
+
+    [Fact]
+    public void BuildAudioFilter_RejectsEnabledMusicWhenArtifactIsMissing()
+    {
+        var settings = new ProjectSettings
+        {
+            OriginalAudioEnabled = false,
+            VietnameseVoiceEnabled = false,
+            BackgroundMusicEnabled = true,
+        };
+
+        var exception = Assert.Throws<LocalJobException>(() =>
+            VideoExportJobExecutor.BuildAudioFilter(
+                settings,
+                sourceHasAudio: false,
+                backgroundMusicAvailable: false,
+                outputDurationSeconds: 30,
+                backgroundMusicDurationSeconds: 0));
+
+        Assert.Equal("BACKGROUND_MUSIC_MISSING", exception.Code);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_RejectsStaleVoiceTimeline()
     {
         Directory.CreateDirectory(_root);

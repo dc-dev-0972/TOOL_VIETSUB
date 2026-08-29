@@ -109,10 +109,11 @@ public sealed class FileStorageService(ILogger<FileStorageService> logger) : IFi
         throw new AppException(AppErrorCode.DownloadError, "Không thể tạo tên file output duy nhất.");
     }
 
-    public string CreateJobTempDirectory(Guid jobId)
+    public string CreateJobTempDirectory(Guid jobId, string outputDirectory)
     {
-        var root = Path.GetFullPath(TempDirectory) + Path.DirectorySeparatorChar;
-        var path = Path.GetFullPath(Path.Combine(TempDirectory, $"job_{jobId:N}"));
+        var rootDirectory = EnsureDirectory(Path.Combine(Path.GetFullPath(outputDirectory), ".bilibili-temp"));
+        var root = Path.GetFullPath(rootDirectory) + Path.DirectorySeparatorChar;
+        var path = Path.GetFullPath(Path.Combine(rootDirectory, $"job_{jobId:N}"));
         if (!path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
         {
             throw new AppException(AppErrorCode.DownloadError, "Temporary path không hợp lệ.");
@@ -122,15 +123,24 @@ public sealed class FileStorageService(ILogger<FileStorageService> logger) : IFi
         return path;
     }
 
-    public Task CleanupJobTempDirectoryAsync(Guid jobId, CancellationToken cancellationToken = default)
+    public Task CleanupJobTempDirectoryAsync(
+        Guid jobId,
+        string outputDirectory,
+        CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var root = Path.GetFullPath(TempDirectory) + Path.DirectorySeparatorChar;
-        var path = Path.GetFullPath(Path.Combine(TempDirectory, $"job_{jobId:N}"));
+        var rootDirectory = Path.Combine(Path.GetFullPath(outputDirectory), ".bilibili-temp");
+        var root = Path.GetFullPath(rootDirectory) + Path.DirectorySeparatorChar;
+        var path = Path.GetFullPath(Path.Combine(rootDirectory, $"job_{jobId:N}"));
         if (path.StartsWith(root, StringComparison.OrdinalIgnoreCase) && Directory.Exists(path))
         {
             Directory.Delete(path, recursive: true);
             logger.LogDebug("Cleaned temporary directory for job {JobId}", jobId);
+        }
+
+        if (Directory.Exists(rootDirectory) && !Directory.EnumerateFileSystemEntries(rootDirectory).Any())
+        {
+            Directory.Delete(rootDirectory);
         }
 
         return Task.CompletedTask;

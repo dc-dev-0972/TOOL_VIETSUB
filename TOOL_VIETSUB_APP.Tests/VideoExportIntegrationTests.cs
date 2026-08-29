@@ -15,12 +15,31 @@ public sealed class VideoExportIntegrationTests : IDisposable
         Guid.NewGuid().ToString("N"));
 
     [Theory]
-    [InlineData(4, "atempo=2,atempo=2")]
-    [InlineData(0.25, "atempo=0.5,atempo=0.5")]
-    [InlineData(1.25, "atempo=1.25")]
-    public void BuildAtempo_UsesSafeFfmpegStages(double factor, string expected)
+    [InlineData(1, "atempo=1")]
+    [InlineData(1.1, "atempo=1.1")]
+    [InlineData(1.2, "atempo=1.2")]
+    public void BuildAtempo_OnlyBuildsSafeTimelineTempo(double factor, string expected)
     {
         Assert.Equal(expected, VoiceTimelineJobExecutor.BuildAtempo(factor));
+    }
+
+    [Theory]
+    [InlineData(0.99)]
+    [InlineData(1.21)]
+    public void BuildAtempo_RejectsSlowdownAndUnsafeCompression(double factor)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => VoiceTimelineJobExecutor.BuildAtempo(factor));
+    }
+
+    [Theory]
+    [InlineData(1_799, "medium")]
+    [InlineData(1_800, "veryfast")]
+    [InlineData(14_400, "veryfast")]
+    public void ResolveEncoderPreset_ReducesCpuPressureForLongVideos(
+        double durationSeconds,
+        string expected)
+    {
+        Assert.Equal(expected, VideoExportJobExecutor.ResolveEncoderPreset(durationSeconds));
     }
 
     [Fact]
@@ -163,8 +182,8 @@ public sealed class VideoExportIntegrationTests : IDisposable
 
         Assert.Contains("PlayResX: 720", serialized);
         Assert.Contains("PlayResY: 1280", serialized);
-        Assert.Contains("Style: VietSub,Tahoma,64,&H0047E0FD", serialized);
-        Assert.Contains("Style: VietSubBox,Tahoma,64,&HFF47E0FD", serialized);
+        Assert.Contains("Style: ToolVietSub,Tahoma,64,&H0047E0FD", serialized);
+        Assert.Contains("Style: ToolVietSubBox,Tahoma,64,&HFF47E0FD", serialized);
         Assert.Contains("&H52170602", serialized);
         Assert.Contains("{\\an9\\pos(684,76.8)}", serialized);
         Assert.Equal(4, serialized.Split("Dialogue:", StringSplitOptions.None).Length - 1);
@@ -370,6 +389,154 @@ public sealed class VideoExportIntegrationTests : IDisposable
     }
 
     [Fact]
+    public void BuildAudioFilter_CanExportOnlyLoopingBackgroundMusic()
+    {
+        var settings = new ProjectSettings
+        {
+            OriginalAudioEnabled = false,
+            VietnameseVoiceEnabled = false,
+            BackgroundMusicEnabled = true,
+            BackgroundMusicVolumePercent = 18,
+            BackgroundMusicLoopEnabled = true,
+            BackgroundMusicStartSeconds = 5,
+            BackgroundMusicTrimStartSeconds = 2,
+            BackgroundMusicFadeInSeconds = 1,
+            BackgroundMusicFadeOutSeconds = 2,
+        };
+
+        var filter = VideoExportJobExecutor.BuildAudioFilter(
+            settings,
+            sourceHasAudio: false,
+            backgroundMusicAvailable: true,
+            outputDurationSeconds: 120,
+            backgroundMusicDurationSeconds: 30);
+
+        Assert.Contains("[1:a:0]aresample=48000,volume=0.18", filter);
+        Assert.Contains("adelay=5000:all=1", filter);
+        Assert.Contains("afade=t=in:st=5:d=1", filter);
+        Assert.Contains("afade=t=out:st=118:d=2", filter);
+        Assert.EndsWith("alimiter=limit=0.95[mixed]", filter);
+        Assert.DoesNotContain("[0:a:0]", filter);
+        Assert.DoesNotContain("[2:a:0]", filter);
+    }
+
+    [Fact]
+    public void BuildAudioFilter_UsesThirdInputAndDucksBedWhenAllTracksAreEnabled()
+    {
+        var settings = new ProjectSettings
+        {
+            OriginalAudioEnabled = true,
+            VietnameseVoiceEnabled = true,
+            BackgroundMusicEnabled = true,
+            BackgroundMusicDuckingEnabled = true,
+        };
+
+        var filter = VideoExportJobExecutor.BuildAudioFilter(
+            settings,
+            sourceHasAudio: true,
+            backgroundMusicAvailable: true,
+            outputDurationSeconds: 300,
+            backgroundMusicDurationSeconds: 60);
+
+        Assert.Contains("[0:a:0]", filter);
+        Assert.Contains("[1:a:0]", filter);
+        Assert.Contains("[2:a:0]", filter);
+        Assert.Contains("[original][music]amix=inputs=2", filter);
+        Assert.Contains("[duckable][sidechain]sidechaincompress", filter);
+        Assert.Contains("[ducked][voice]amix=inputs=2", filter);
+    }
+
+    [Fact]
+    public void BuildAudioFilter_LeavesMusicOutsideDuckingWhenDisabled()
+    {
+        var settings = new ProjectSettings
+        {
+            OriginalAudioEnabled = true,
+            VietnameseVoiceEnabled = true,
+            BackgroundMusicEnabled = true,
+            BackgroundMusicDuckingEnabled = false,
+        };
+
+        var filter = VideoExportJobExecutor.BuildAudioFilter(
+            settings,
+            sourceHasAudio: true,
+            backgroundMusicAvailable: true,
+            outputDurationSeconds: 30,
+            backgroundMusicDurationSeconds: 10);
+
+        Assert.Contains("[original]anull[duckable]", filter);
+        Assert.Contains("[ducked][music][voice]amix=inputs=3", filter);
+    }
+
+    [Fact]
+    public void BuildAudioFilter_RejectsEnabledMusicWhenArtifactIsMissing()
+    {
+        var settings = new ProjectSettings
+        {
+            OriginalAudioEnabled = false,
+            VietnameseVoiceEnabled = false,
+            BackgroundMusicEnabled = true,
+        };
+
+        var exception = Assert.Throws<LocalJobException>(() =>
+            VideoExportJobExecutor.BuildAudioFilter(
+                settings,
+                sourceHasAudio: false,
+                backgroundMusicAvailable: false,
+                outputDurationSeconds: 30,
+                backgroundMusicDurationSeconds: 0));
+
+        Assert.Equal("BACKGROUND_MUSIC_MISSING", exception.Code);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RejectsStaleVoiceTimeline()
+    {
+        Directory.CreateDirectory(_root);
+        var sourcePath = Path.Combine(_root, "stale-voice-source.mp4");
+        var sourceBytes = Encoding.UTF8.GetBytes("source-placeholder");
+        await File.WriteAllBytesAsync(sourcePath, sourceBytes);
+        var paths = new AppPaths(Path.Combine(_root, "stale-voice-app"));
+        var workspace = new ProjectWorkspaceService(paths);
+        var project = await workspace.CreateAsync(Guid.NewGuid(), "Stale voice export");
+        project.SourceVideo = new LocalMediaReference
+        {
+            OriginalPath = sourcePath,
+            ImportMode = "LINK",
+            SizeBytes = sourceBytes.Length,
+            Sha256 = Convert.ToHexString(SHA256.HashData(sourceBytes)).ToLowerInvariant(),
+            Metadata = new MediaMetadata { HasAudio = false },
+        };
+        project.Settings.OriginalAudioEnabled = false;
+        project.Settings.VietnameseVoiceEnabled = true;
+        var track = new SubtitleDocument
+        {
+            LanguageCode = "en",
+            Cues = [new SubtitleCue { OriginalText = "Hello", TranslatedText = "Xin chào" }],
+        };
+        project.SubtitleTracks.Add(track);
+        project.ActiveSubtitleTrackId = track.TrackId;
+        project.AudioTracks.Add(new LocalMediaReference
+        {
+            Role = "VOICE_TIMELINE",
+            IsStale = true,
+        });
+        var executor = new VideoExportJobExecutor(
+            paths,
+            workspace,
+            project,
+            ffmpegPath: "ffmpeg-not-used.exe",
+            inspector: new StubMediaInspector());
+
+        var exception = await Assert.ThrowsAsync<LocalJobException>(() => executor.ExecuteAsync(
+            new LocalJob(),
+            _ => ValueTask.CompletedTask,
+            CancellationToken.None));
+
+        Assert.Equal("VOICE_TIMELINE_STALE", exception.Code);
+    }
+
+    [Fact]
     public async Task FullExport_WithLocalFfmpeg_CreatesValidatedMp4WithoutChangingSource()
     {
         var ffmpeg = Environment.GetEnvironmentVariable("TOOL_VIETSUB_FFMPEG_PATH");
@@ -514,6 +681,12 @@ public sealed class VideoExportIntegrationTests : IDisposable
         {
             writer.Write((short)(Math.Sin(2 * Math.PI * 660 * index / sampleRate) * short.MaxValue * 0.15));
         }
+    }
+
+    private sealed class StubMediaInspector : IMediaInspector
+    {
+        public Task<MediaMetadata> InspectAsync(string filePath, CancellationToken cancellationToken) =>
+            Task.FromResult(new MediaMetadata());
     }
 
     public void Dispose()

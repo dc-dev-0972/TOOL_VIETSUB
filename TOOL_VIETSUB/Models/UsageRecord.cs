@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
@@ -65,6 +65,26 @@ public partial class UsageRecord
     [Column("created_at_utc")]
     [Precision(3)]
     public DateTime CreatedAtUtc { get; set; }
+
+    [Column("plan_id")]
+    public Guid? PlanId { get; set; }
+
+    [Column("subscription_id")]
+    public Guid? SubscriptionId { get; set; }
+
+    [Column("cost_rate_id")]
+    public Guid? CostRateId { get; set; }
+
+    [Column("exchange_rate_to_vnd", TypeName = "decimal(19, 8)")]
+    public decimal? ExchangeRateToVnd { get; set; }
+
+    [Column("total_cost_vnd", TypeName = "decimal(19, 2)")]
+    public decimal? TotalCostVnd { get; set; }
+
+    [Column("cost_status_code")]
+    [StringLength(20)]
+    [Unicode(false)]
+    public string CostStatusCode { get; set; } = FinancialCostStatuses.Unpriced;
 
     [ForeignKey("JobId")]
     [InverseProperty("UsageRecords")]

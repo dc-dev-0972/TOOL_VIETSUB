@@ -70,6 +70,36 @@ public sealed class LocalLanguageServiceIntegrationTests : IDisposable
         Assert.True(new FileInfo(output).Length > 44);
     }
 
+    [Fact]
+    public async Task Piper_StreamingWorker_CompletesEveryItemWithoutReloadingTheModel()
+    {
+        if (!RuntimeConfigured()) return;
+        Directory.CreateDirectory(_root);
+        var paths = new AppPaths(_root);
+        using var models = new LocalModelManager(paths);
+        var synthesizer = new PiperLocalVoiceSynthesizer(paths, models);
+        var requests = Enumerable.Range(0, 3)
+            .Select(index => new VoiceSynthesisRequest(
+                Guid.NewGuid(),
+                $"Đây là câu kiểm tra số {index + 1}.",
+                Path.Combine(_root, $"piper-stream-{index}.wav")))
+            .ToArray();
+        var completed = new List<Guid>();
+
+        await synthesizer.SynthesizeIncrementallyAsync(
+            requests,
+            request =>
+            {
+                Assert.True(File.Exists(request.OutputPath));
+                completed.Add(request.CueId);
+                return ValueTask.CompletedTask;
+            },
+            CancellationToken.None);
+
+        Assert.Equal(requests.Select(item => item.CueId), completed);
+        Assert.All(requests, request => Assert.True(WaveFileMetadata.Read(request.OutputPath).DurationSeconds > 0));
+    }
+
     private static bool RuntimeConfigured() =>
         !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("TOOL_VIETSUB_PYTHON_PATH"))
         && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("TOOL_VIETSUB_MODEL_ROOT"));

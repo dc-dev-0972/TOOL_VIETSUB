@@ -159,6 +159,113 @@ public sealed class FptVoiceSynthesizerTests : IDisposable
     }
 
     [Fact]
+    public async Task MultipleItems_RunWithBoundedConcurrency()
+    {
+        var startedPosts = 0;
+        var activePosts = 0;
+        var maximumActivePosts = 0;
+        var allPostsStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new SequenceHandler(async (request, call) =>
+        {
+            if (request.Method == HttpMethod.Post)
+            {
+                var active = Interlocked.Increment(ref activePosts);
+                UpdateMaximum(ref maximumActivePosts, active);
+                if (Interlocked.Increment(ref startedPosts) == 3)
+                {
+                    allPostsStarted.TrySetResult(true);
+                }
+
+                await allPostsStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                Interlocked.Decrement(ref activePosts);
+                return JsonResponse(
+                    $"{{\"async\":\"https://voice-test.s3-ap-southeast-1.amazonaws.com/concurrent-{call}.wav\",\"error\":0,\"request_id\":\"request-{call}\"}}");
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(CreateWave()),
+            };
+        });
+        using var client = new HttpClient(handler);
+        var synthesizer = new FptVoiceSynthesizer(
+            client,
+            "test-fpt-api-key",
+            pollInterval: TimeSpan.Zero,
+            delay: (_, _) => Task.CompletedTask,
+            maximumConcurrency: 3);
+        var completed = 0;
+        var requests = Enumerable.Range(0, 3)
+            .Select(index => new VoiceSynthesisRequest(
+                Guid.NewGuid(),
+                $"Câu {index}",
+                Path.Combine(_root, $"concurrent-{index}.wav"),
+                "fpt:banmai"))
+            .ToArray();
+
+        await synthesizer.SynthesizeIncrementallyAsync(
+            requests,
+            _ =>
+            {
+                Interlocked.Increment(ref completed);
+                return ValueTask.CompletedTask;
+            },
+            CancellationToken.None);
+
+        Assert.Equal(3, maximumActivePosts);
+        Assert.Equal(3, completed);
+        Assert.All(requests, request => Assert.True(File.Exists(request.OutputPath)));
+    }
+
+    [Fact]
+    public async Task RateLimit_RetriesUsingProviderRetryAfter()
+    {
+        var observedDelays = new List<TimeSpan>();
+        var handler = new SequenceHandler((request, call) =>
+        {
+            if (call == 1)
+            {
+                var limited = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+                limited.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(7));
+                return Task.FromResult(limited);
+            }
+
+            if (request.Method == HttpMethod.Post)
+            {
+                return Task.FromResult(JsonResponse(
+                    "{\"async\":\"https://voice-test.s3-ap-southeast-1.amazonaws.com/retry.wav\",\"error\":0,\"request_id\":\"retry-1\"}"));
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(CreateWave()),
+            });
+        });
+        using var client = new HttpClient(handler);
+        var synthesizer = new FptVoiceSynthesizer(
+            client,
+            "test-fpt-api-key",
+            pollInterval: TimeSpan.Zero,
+            delay: (delay, _) =>
+            {
+                observedDelays.Add(delay);
+                return Task.CompletedTask;
+            },
+            maximumConcurrency: 1);
+
+        await synthesizer.SynthesizeAsync(
+            [new VoiceSynthesisRequest(
+                Guid.NewGuid(),
+                "Thử lại",
+                Path.Combine(_root, "retry.wav"),
+                "fpt:banmai")],
+            CancellationToken.None);
+
+        Assert.Contains(TimeSpan.FromSeconds(7), observedDelays);
+        Assert.Equal(3, handler.CallCount);
+    }
+
+    [Fact]
     public void CredentialStore_EncryptsAndDeletesFptKey()
     {
         var paths = new AppPaths(_root);
@@ -203,6 +310,19 @@ public sealed class FptVoiceSynthesizerTests : IDisposable
         return stream.ToArray();
     }
 
+    private static void UpdateMaximum(ref int target, int candidate)
+    {
+        while (true)
+        {
+            var current = Volatile.Read(ref target);
+            if (candidate <= current
+                || Interlocked.CompareExchange(ref target, candidate, current) == current)
+            {
+                return;
+            }
+        }
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))
@@ -214,14 +334,16 @@ public sealed class FptVoiceSynthesizerTests : IDisposable
     private sealed class SequenceHandler(
         Func<HttpRequestMessage, int, Task<HttpResponseMessage>> responder) : HttpMessageHandler
     {
-        public int CallCount { get; private set; }
+        private int _callCount;
+
+        public int CallCount => Volatile.Read(ref _callCount);
 
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
-            CallCount++;
-            return responder(request, CallCount);
+            var call = Interlocked.Increment(ref _callCount);
+            return responder(request, call);
         }
     }
 }

@@ -10,8 +10,11 @@ public interface IFileService
 
     string SanitizeFileName(string? fileName, int maximumLength = 140);
     string CreateUniqueOutputPath(string outputDirectory, string title, string extension);
-    string CreateJobTempDirectory(Guid jobId);
-    Task CleanupJobTempDirectoryAsync(Guid jobId, CancellationToken cancellationToken = default);
+    string CreateJobTempDirectory(Guid jobId, string outputDirectory);
+    Task CleanupJobTempDirectoryAsync(
+        Guid jobId,
+        string outputDirectory,
+        CancellationToken cancellationToken = default);
     Task CleanupStaleTempDirectoriesAsync(TimeSpan maximumAge, CancellationToken cancellationToken = default);
     void OpenFile(string filePath);
     void OpenFolder(string path);

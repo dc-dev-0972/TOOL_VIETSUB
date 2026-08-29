@@ -12,6 +12,8 @@ dist/
 .vite/
 *.tsbuildinfo
 /TOOL_VIETSUB_APP/wwwroot/
+/TOOL_VIETSUB/Releases/*/*/*.exe
+/TOOL_VIETSUB/Releases/*/*/latest.json
 
 # Visual Studio / IDE settings
 .vs/

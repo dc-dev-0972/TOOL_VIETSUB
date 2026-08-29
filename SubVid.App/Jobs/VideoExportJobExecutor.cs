@@ -75,8 +75,9 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
 
         var includeOriginalAudio = _project.Settings.OriginalAudioEnabled && source.Metadata.HasAudio;
         var includeVietnameseVoice = _project.Settings.VietnameseVoiceEnabled;
+        var includeBackgroundMusic = _project.Settings.BackgroundMusicEnabled;
         var includeVietnameseSubtitles = _project.Settings.VietnameseSubtitlesEnabled;
-        if (!includeOriginalAudio && !includeVietnameseVoice)
+        if (!includeOriginalAudio && !includeVietnameseVoice && !includeBackgroundMusic)
         {
             throw new LocalJobException(
                 "AUDIO_TRACKS_DISABLED",
@@ -114,6 +115,44 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
                 throw new LocalJobException(
                     "VOICE_TIMELINE_CHANGED",
                     "Nội dung timeline giọng Việt đã bị thay đổi.");
+            }
+        }
+
+        LocalMediaReference? backgroundMusic = null;
+        string? backgroundMusicPath = null;
+        if (includeBackgroundMusic)
+        {
+            backgroundMusic = BackgroundMusicService.Find(_project)
+                ?? throw new LocalJobException(
+                    "BACKGROUND_MUSIC_MISSING",
+                    "Hãy chọn file nhạc nền trước khi xuất video.",
+                    retryable: false);
+            if (string.IsNullOrWhiteSpace(backgroundMusic.WorkspaceRelativePath))
+            {
+                throw new LocalJobException(
+                    "BACKGROUND_MUSIC_MISSING",
+                    "Nhạc nền không có đường dẫn hợp lệ.",
+                    retryable: false);
+            }
+
+            backgroundMusicPath = _paths.GetProjectPath(
+                _project.ProjectId,
+                backgroundMusic.WorkspaceRelativePath);
+            var musicFile = new FileInfo(backgroundMusicPath);
+            if (!musicFile.Exists || musicFile.Length != backgroundMusic.SizeBytes)
+            {
+                throw new LocalJobException(
+                    "BACKGROUND_MUSIC_CHANGED",
+                    "File nhạc nền đã bị thay đổi hoặc xóa.",
+                    retryable: false);
+            }
+
+            if (!await HasExpectedHashAsync(backgroundMusicPath, backgroundMusic.Sha256, cancellationToken))
+            {
+                throw new LocalJobException(
+                    "BACKGROUND_MUSIC_CHANGED",
+                    "Nội dung file nhạc nền đã bị thay đổi.",
+                    retryable: false);
             }
         }
 
@@ -198,7 +237,12 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
                     new UTF8Encoding(false),
                     cancellationToken);
             }
-            var audioFilter = BuildAudioFilter(_project.Settings, source.Metadata.HasAudio);
+            var audioFilter = BuildAudioFilter(
+                _project.Settings,
+                source.Metadata.HasAudio,
+                backgroundMusic is not null,
+                source.Metadata.DurationSeconds,
+                backgroundMusic?.Metadata.DurationSeconds ?? 0);
             var videoFilter = BuildVideoFilter(_project.Settings, subtitlePath);
             var filter = $"{videoFilter};{audioFilter}";
             var encoderPreset = ResolveEncoderPreset(source.Metadata.DurationSeconds);
@@ -211,6 +255,21 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
             if (includeVietnameseVoice)
             {
                 arguments.AddRange(["-i", voicePath!]);
+            }
+            if (includeBackgroundMusic)
+            {
+                if (_project.Settings.BackgroundMusicLoopEnabled)
+                {
+                    arguments.AddRange(["-stream_loop", "-1"]);
+                }
+                if (_project.Settings.BackgroundMusicTrimStartSeconds > 0)
+                {
+                    arguments.AddRange([
+                        "-ss",
+                        Format(_project.Settings.BackgroundMusicTrimStartSeconds),
+                    ]);
+                }
+                arguments.AddRange(["-i", backgroundMusicPath!]);
             }
 
             arguments.AddRange([
@@ -405,6 +464,150 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
         return includeVoice
             ? $"[1:a:0]aresample=48000,volume={voiceVolume},alimiter=limit=0.95[mixed]"
             : $"[0:a:0]aresample=48000,volume={originalVolume},alimiter=limit=0.95[mixed]";
+    }
+
+    public static string BuildAudioFilter(
+        ProjectSettings settings,
+        bool sourceHasAudio,
+        bool backgroundMusicAvailable,
+        double outputDurationSeconds,
+        double backgroundMusicDurationSeconds)
+    {
+        ValidateAudioSettings(settings);
+        if (!settings.BackgroundMusicEnabled)
+        {
+            return BuildAudioFilter(settings, sourceHasAudio);
+        }
+
+        if (!backgroundMusicAvailable)
+        {
+            throw new LocalJobException(
+                "BACKGROUND_MUSIC_MISSING",
+                "Hãy chọn file nhạc nền trước khi xuất video.",
+                retryable: false);
+        }
+
+        if (!double.IsFinite(outputDurationSeconds) || outputDurationSeconds <= 0
+            || !double.IsFinite(backgroundMusicDurationSeconds) || backgroundMusicDurationSeconds <= 0)
+        {
+            throw new LocalJobException(
+                "BACKGROUND_MUSIC_METADATA_INVALID",
+                "Không đọc được thời lượng nhạc nền hoặc video.",
+                retryable: false);
+        }
+
+        var includeOriginal = settings.OriginalAudioEnabled && sourceHasAudio;
+        var includeVoice = settings.VietnameseVoiceEnabled;
+        var musicInputIndex = includeVoice ? 2 : 1;
+        var duration = Format(outputDurationSeconds);
+        var musicStart = Math.Min(settings.BackgroundMusicStartSeconds, outputDurationSeconds);
+        var musicTrimStart = Math.Min(
+            settings.BackgroundMusicTrimStartSeconds,
+            Math.Max(0, backgroundMusicDurationSeconds - 0.001));
+        var effectiveMusicDuration = Math.Max(0.001, backgroundMusicDurationSeconds - musicTrimStart);
+        var musicEnd = settings.BackgroundMusicLoopEnabled
+            ? outputDurationSeconds
+            : Math.Min(outputDurationSeconds, musicStart + effectiveMusicDuration);
+        var fadeIn = Math.Min(
+            settings.BackgroundMusicFadeInSeconds,
+            Math.Max(0, musicEnd - musicStart));
+        var fadeOut = Math.Min(
+            settings.BackgroundMusicFadeOutSeconds,
+            Math.Max(0, musicEnd - musicStart));
+        var musicDelayMilliseconds = Math.Max(0L, (long)Math.Round(musicStart * 1000));
+        var filters = new List<string>();
+
+        if (includeOriginal)
+        {
+            filters.Add(
+                $"[0:a:0]aresample=48000,volume={Format(settings.OriginalAudioVolumePercent / 100d)},"
+                + $"apad,atrim=duration={duration}[original]");
+        }
+
+        var musicFilter = new StringBuilder()
+            .Append($"[{musicInputIndex}:a:0]aresample=48000,")
+            .Append($"volume={Format(settings.BackgroundMusicVolumePercent / 100d)},")
+            .Append("asetpts=PTS-STARTPTS,")
+            .Append($"adelay={musicDelayMilliseconds}:all=1,")
+            .Append($"apad,atrim=duration={duration}");
+        if (fadeIn > 0)
+        {
+            musicFilter.Append($",afade=t=in:st={Format(musicStart)}:d={Format(fadeIn)}");
+        }
+        if (fadeOut > 0)
+        {
+            musicFilter.Append(
+                $",afade=t=out:st={Format(Math.Max(musicStart, musicEnd - fadeOut))}:d={Format(fadeOut)}");
+        }
+        musicFilter.Append("[music]");
+        filters.Add(musicFilter.ToString());
+
+        var duckableLabels = new List<string>();
+        if (includeOriginal)
+        {
+            duckableLabels.Add("[original]");
+        }
+        if (settings.BackgroundMusicDuckingEnabled)
+        {
+            duckableLabels.Add("[music]");
+        }
+
+        if (includeVoice)
+        {
+            var voiceFilter = $"[1:a:0]aresample=48000,volume={Format(settings.VietnameseVoiceVolumePercent / 100d)},"
+                + $"apad,atrim=duration={duration}";
+            filters.Add(duckableLabels.Count > 0
+                ? voiceFilter + ",asplit=2[voice][sidechain]"
+                : voiceFilter + "[voice]");
+        }
+
+        var finalLabels = new List<string>();
+        if (includeVoice && duckableLabels.Count > 0)
+        {
+            if (duckableLabels.Count == 1)
+            {
+                filters.Add($"{duckableLabels[0]}anull[duckable]");
+            }
+            else
+            {
+                filters.Add(
+                    string.Concat(duckableLabels)
+                    + $"amix=inputs={duckableLabels.Count}:duration=longest:normalize=0[duckable]");
+            }
+
+            filters.Add(
+                "[duckable][sidechain]sidechaincompress="
+                + "threshold=0.03:ratio=8:attack=20:release=300[ducked]");
+            finalLabels.Add("[ducked]");
+        }
+        else
+        {
+            finalLabels.AddRange(duckableLabels);
+        }
+
+        if (!settings.BackgroundMusicDuckingEnabled)
+        {
+            finalLabels.Add("[music]");
+        }
+        if (includeVoice)
+        {
+            finalLabels.Add("[voice]");
+        }
+
+        if (finalLabels.Count == 1)
+        {
+            filters.Add(
+                $"{finalLabels[0]}apad,atrim=duration={duration},alimiter=limit=0.95[mixed]");
+        }
+        else
+        {
+            filters.Add(
+                string.Concat(finalLabels)
+                + $"amix=inputs={finalLabels.Count}:duration=longest:normalize=0,"
+                + $"apad,atrim=duration={duration},alimiter=limit=0.95[mixed]");
+        }
+
+        return string.Join(';', filters);
     }
 
     public static string BuildVietnameseSubtitleAss(
@@ -618,7 +821,20 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
             || settings.OriginalAudioVolumePercent > 100
             || !double.IsFinite(settings.VietnameseVoiceVolumePercent)
             || settings.VietnameseVoiceVolumePercent < 0
-            || settings.VietnameseVoiceVolumePercent > 100)
+            || settings.VietnameseVoiceVolumePercent > 100
+            || !double.IsFinite(settings.BackgroundMusicVolumePercent)
+            || settings.BackgroundMusicVolumePercent < 0
+            || settings.BackgroundMusicVolumePercent > 100
+            || !double.IsFinite(settings.BackgroundMusicStartSeconds)
+            || settings.BackgroundMusicStartSeconds < 0
+            || !double.IsFinite(settings.BackgroundMusicTrimStartSeconds)
+            || settings.BackgroundMusicTrimStartSeconds < 0
+            || !double.IsFinite(settings.BackgroundMusicFadeInSeconds)
+            || settings.BackgroundMusicFadeInSeconds < 0
+            || settings.BackgroundMusicFadeInSeconds > 30
+            || !double.IsFinite(settings.BackgroundMusicFadeOutSeconds)
+            || settings.BackgroundMusicFadeOutSeconds < 0
+            || settings.BackgroundMusicFadeOutSeconds > 30)
         {
             throw new LocalJobException(
                 "AUDIO_SETTINGS_INVALID",

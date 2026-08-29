@@ -10,10 +10,12 @@ import { AiStorageDialog, type AiStorageSelection } from './components/AiStorage
 import { ApiErrorDialog } from './components/ApiErrorDialog'
 import { AuthScreen } from './components/AuthScreen'
 import { EditorErrorBoundary } from './components/EditorErrorBoundary'
+import { DockablePanel, type DockablePanelId } from './components/DockablePanel'
 import { FfmpegSetupDialog } from './components/FfmpegSetupDialog'
 import { Header } from './components/Header'
 import { ImportProgress } from './components/ImportProgress'
 import { ImportVideoDialog } from './components/ImportVideoDialog'
+import { OcrRegionSelector } from './components/OcrRegionSelector'
 import { PreviewPanel } from './components/PreviewPanel'
 import { ProjectDialog } from './components/ProjectDialog'
 import { PurchasePaymentModal } from './components/PurchasePaymentModal'
@@ -28,12 +30,16 @@ import { fitVerticalEditorLayout } from './lib/editorLayout'
 import { hasNativeHost, postToHost, subscribeToHost } from './lib/host'
 import { parseServerUtcTimestamp } from './lib/purchasePolling'
 import { defaultSubtitleStyle } from './lib/subtitleStyle'
+import { defaultOcrRegion, normalizeOcrRegion } from './lib/ocrRegion'
+import { getWorkspaceGridLayout } from './lib/workspaceLayout'
 import type {
   AuthState,
   FfmpegInstallProgress,
   FfmpegRuntimeStatus,
   MediaImportState,
   LocalJobInfo,
+  OcrPreviewResult,
+  OcrRegion,
   ProjectInfo,
   ProjectSummaryInfo,
   PlanCatalogItemInfo,
@@ -88,6 +94,14 @@ const demoMode = new URLSearchParams(window.location.search).get('demo') === '1'
 const authPreviewMode = new URLSearchParams(window.location.search).get('auth')
 const workspacePreviewMode = new URLSearchParams(window.location.search).get('workspace')
 const initialView = new URLSearchParams(window.location.search).get('view')
+const detachedPanelQuery = new URLSearchParams(window.location.search).get('detachedPanel')
+const detachedPanelMode = (
+  detachedPanelQuery === 'settings'
+  || detachedPanelQuery === 'preview'
+  || detachedPanelQuery === 'subtitles'
+  || detachedPanelQuery === 'timeline'
+) ? detachedPanelQuery as DockablePanelId : null
+const panelSyncChannelName = 'subvid:detached-panel-sync:v1'
 const layoutStorageKey = 'subvid:editor-layout:v1'
 const resizerSize = 10
 const editorVerticalPadding = 20
@@ -97,7 +111,7 @@ const minPreviewWidth = 400
 const minSubtitleWidth = 280
 const maxSubtitleWidth = 560
 const minWorkspaceHeight = 290
-const minTimelineHeight = 240
+const minTimelineHeight = 285
 const minimumUsableWorkspaceHeight = 120
 const minimumUsableTimelineHeight = 120
 
@@ -106,6 +120,20 @@ function mirrorRegionCoordinate(position: number, size: number) {
 }
 
 type ResizeTarget = 'settings' | 'subtitles' | 'timeline'
+
+type PanelSyncState = {
+  playing: boolean
+  currentTime: number
+  playbackActive: boolean
+  playbackRate: number
+  selectedSegmentId: number | null
+  timelineFocusRequest: { sequence: number, timeSeconds: number } | null
+}
+
+type PanelSyncMessage =
+  | { type: 'state:request' }
+  | { type: 'state:update', state: PanelSyncState }
+  | { type: 'state:change', state: PanelSyncState }
 
 type ApiErrorState = {
   provider: string
@@ -163,8 +191,21 @@ type ProjectAudioSettings = Pick<ProjectInfo['settings'],
   | 'vietnameseVoiceEnabled'
   | 'vietnameseVoiceVolumePercent'>
 
+type BackgroundMusicSettings = {
+  enabled: boolean
+  volumePercent: number
+  loopEnabled: boolean
+  startSeconds: number
+  trimStartSeconds: number
+  fadeInSeconds: number
+  fadeOutSeconds: number
+  duckingEnabled: boolean
+}
+
 interface LayoutSeparatorProps {
   orientation: 'horizontal' | 'vertical'
+  className?: string
+  active?: boolean
   label: string
   value: number
   min: number
@@ -205,6 +246,8 @@ function readLayoutSizes(): LayoutSizes {
 
 function LayoutSeparator({
   orientation,
+  className,
+  active = true,
   label,
   value,
   min,
@@ -212,9 +255,11 @@ function LayoutSeparator({
   onPointerDown,
   onKeyDown,
 }: LayoutSeparatorProps) {
+  if (!active) return null
+
   return (
     <div
-      className={`layout-resizer layout-resizer--${orientation}`}
+      className={`layout-resizer layout-resizer--${orientation}${className ? ` ${className}` : ''}`}
       role="separator"
       aria-label={label}
       aria-orientation={orientation}
@@ -248,6 +293,7 @@ const demoProject: ProjectInfo = {
   settings: {
     speechModel: 'whisper-balanced',
     ocrLanguageCode: 'zh',
+    ocrRegion: defaultOcrRegion,
     translationModelId: 'opus-mt-zh-vi-official-v2',
     translation: {
       ...defaultTranslationSettings,
@@ -258,6 +304,14 @@ const demoProject: ProjectInfo = {
     originalAudioVolumePercent: 85,
     vietnameseVoiceEnabled: true,
     vietnameseVoiceVolumePercent: 100,
+    backgroundMusicEnabled: false,
+    backgroundMusicVolumePercent: 20,
+    backgroundMusicLoopEnabled: true,
+    backgroundMusicStartSeconds: 0,
+    backgroundMusicTrimStartSeconds: 0,
+    backgroundMusicFadeInSeconds: 1,
+    backgroundMusicFadeOutSeconds: 2,
+    backgroundMusicDuckingEnabled: true,
     vietnameseSubtitlesEnabled: true,
     flipHorizontal: false,
     flipVertical: false,
@@ -279,6 +333,7 @@ const demoProject: ProjectInfo = {
   video: demoVideo,
   voicePlaybackUrl: null,
   voicePlaybackStale: false,
+  backgroundMusic: null,
   activeSubtitleTrackId: '49771b22-c611-401e-a50c-c15594d7f25f',
   subtitleTracks: [{
     trackId: '49771b22-c611-401e-a50c-c15594d7f25f',
@@ -336,7 +391,7 @@ const demoAuthState: AuthState = {
     plan: {
       code: 'PRO',
       displayName: 'Chuyên nghiệp',
-      description: 'Đầy đủ công cụ dịch, tạo giọng và xử lý hàng loạt.',
+      description: 'Đầy đủ công cụ dịch, tạo giọng, OCR và xuất video.',
       status: 'ACTIVE',
       startsAtUtc: '2026-08-01T00:00:00Z',
       endsAtUtc: null,
@@ -352,7 +407,7 @@ const demoAuthState: AuthState = {
     },
     features: [
       'subtitle.transcribe', 'subtitle.translate', 'voice.generate',
-      'ocr.detect', 'video.export', 'batch.process',
+      'ocr.detect', 'video.export',
     ],
     evaluatedAtUtc: '2026-08-09T03:25:00Z',
   },
@@ -437,6 +492,10 @@ function App() {
   const [importDialogOpen, setImportDialogOpen] = useState(workspacePreviewMode === 'import')
   const [projectBusy, setProjectBusy] = useState(false)
   const [jobBusy, setJobBusy] = useState(false)
+  const [ocrRegionSelectorOpen, setOcrRegionSelectorOpen] = useState(false)
+  const [ocrPreviewBusy, setOcrPreviewBusy] = useState(false)
+  const [ocrPreviewResult, setOcrPreviewResult] = useState<OcrPreviewResult | null>(null)
+  const [ocrPreviewError, setOcrPreviewError] = useState<string | null>(null)
   const [modelDownloadPercent, setModelDownloadPercent] = useState<number | null>(null)
   const [modelDownloadMessage, setModelDownloadMessage] = useState<string | null>(null)
   const [subtitleBusy, setSubtitleBusy] = useState(false)
@@ -470,9 +529,11 @@ function App() {
   const [voiceSelectionOpen, setVoiceSelectionOpen] = useState(false)
   const [voicePreviewBusy, setVoicePreviewBusy] = useState(false)
   const [voicePreviewDataUrl, setVoicePreviewDataUrl] = useState<string | null>(null)
+  const [backgroundMusicBusy, setBackgroundMusicBusy] = useState(false)
   const [aiStorageSelection, setAiStorageSelection] = useState<AiStorageSelection | null>(null)
   const [aiStorageProgress, setAiStorageProgress] = useState<{ percent: number, message: string } | null>(null)
   const [layoutSizes, setLayoutSizes] = useState<LayoutSizes>(readLayoutSizes)
+  const [detachedPanelIds, setDetachedPanelIds] = useState<Set<DockablePanelId>>(() => new Set())
   const fileInputRef = useRef<HTMLInputElement>(null)
   const editorLayoutRef = useRef<HTMLElement>(null)
   const workspaceGridRef = useRef<HTMLDivElement>(null)
@@ -480,10 +541,101 @@ function App() {
   const timingWarningNotifications = useRef(new Set<string>())
   const subtitleStyleSaveTimer = useRef<number | null>(null)
   const audioSettingsSaveTimer = useRef<number | null>(null)
+  const backgroundMusicSettingsSaveTimer = useRef<number | null>(null)
   const purchasePlansRequested = useRef(false)
   const purchaseSuccessOrder = useRef<string | null>(null)
   const purchaseAttempt = useRef<{ planCode: string, idempotencyKey: string } | null>(null)
   const currentProjectIdRef = useRef<string | null>(demoMode ? demoProject.projectId : null)
+  const ocrPreviewRequestRef = useRef<string | null>(null)
+  const ocrPreviewSequenceRef = useRef(0)
+  const panelSyncChannelRef = useRef<BroadcastChannel | null>(null)
+  const panelSyncReadyRef = useRef(detachedPanelMode === null)
+  const panelSyncApplyingRef = useRef(false)
+  const panelSyncSnapshotRef = useRef<PanelSyncState>({
+    playing,
+    currentTime,
+    playbackActive,
+    playbackRate,
+    selectedSegmentId,
+    timelineFocusRequest,
+  })
+  panelSyncSnapshotRef.current = {
+    playing,
+    currentTime,
+    playbackActive,
+    playbackRate,
+    selectedSegmentId,
+    timelineFocusRequest,
+  }
+
+  useEffect(() => {
+    if (!detachedPanelMode) return
+
+    const panelClass = `detached-panel-app--${detachedPanelMode}`
+    document.body.classList.add('detached-panel-app', panelClass)
+    return () => document.body.classList.remove('detached-panel-app', panelClass)
+  }, [])
+
+  useEffect(() => {
+    if (!('BroadcastChannel' in window)) return
+
+    const channel = new BroadcastChannel(panelSyncChannelName)
+    panelSyncChannelRef.current = channel
+    channel.addEventListener('message', (event: MessageEvent<PanelSyncMessage>) => {
+      const message = event.data
+      if (!message || typeof message !== 'object') return
+
+      if (message.type === 'state:request' && !detachedPanelMode) {
+        channel.postMessage({ type: 'state:update', state: panelSyncSnapshotRef.current } satisfies PanelSyncMessage)
+        return
+      }
+
+      if (message.type === 'state:change' && !detachedPanelMode) {
+        const state = message.state
+        setPlaying(state.playing)
+        setCurrentTime(state.currentTime)
+        setPlaybackActive(state.playbackActive)
+        setPlaybackRate(state.playbackRate)
+        setSelectedSegmentId(state.selectedSegmentId)
+        setTimelineFocusRequest(state.timelineFocusRequest)
+        channel.postMessage({ type: 'state:update', state } satisfies PanelSyncMessage)
+        return
+      }
+
+      if (message.type !== 'state:update' || !detachedPanelMode) return
+      panelSyncReadyRef.current = true
+      panelSyncApplyingRef.current = true
+      const state = message.state
+      setPlaying(state.playing)
+      setCurrentTime(state.currentTime)
+      setPlaybackActive(state.playbackActive)
+      setPlaybackRate(state.playbackRate)
+      setSelectedSegmentId(state.selectedSegmentId)
+      setTimelineFocusRequest(state.timelineFocusRequest)
+      window.setTimeout(() => {
+        panelSyncApplyingRef.current = false
+      }, 0)
+    })
+
+    if (detachedPanelMode) {
+      channel.postMessage({ type: 'state:request' } satisfies PanelSyncMessage)
+    }
+
+    return () => {
+      panelSyncChannelRef.current = null
+      channel.close()
+    }
+  }, [])
+
+  useEffect(() => {
+    const channel = panelSyncChannelRef.current
+    if (!channel || panelSyncApplyingRef.current
+      || (detachedPanelMode && !panelSyncReadyRef.current)) return
+    channel.postMessage({
+      type: detachedPanelMode ? 'state:change' : 'state:update',
+      state: panelSyncSnapshotRef.current,
+    } satisfies PanelSyncMessage)
+  }, [currentTime, playbackActive, playbackRate, playing, selectedSegmentId, timelineFocusRequest])
 
   useEffect(() => () => {
     if (subtitleStyleSaveTimer.current !== null) {
@@ -491,6 +643,9 @@ function App() {
     }
     if (audioSettingsSaveTimer.current !== null) {
       window.clearTimeout(audioSettingsSaveTimer.current)
+    }
+    if (backgroundMusicSettingsSaveTimer.current !== null) {
+      window.clearTimeout(backgroundMusicSettingsSaveTimer.current)
     }
   }, [])
 
@@ -502,6 +657,10 @@ function App() {
     if (audioSettingsSaveTimer.current !== null) {
       window.clearTimeout(audioSettingsSaveTimer.current)
       audioSettingsSaveTimer.current = null
+    }
+    if (backgroundMusicSettingsSaveTimer.current !== null) {
+      window.clearTimeout(backgroundMusicSettingsSaveTimer.current)
+      backgroundMusicSettingsSaveTimer.current = null
     }
   }, [currentProject?.projectId])
 
@@ -657,12 +816,40 @@ function App() {
     })
   }, [fitLayout])
 
+  const handlePanelDetachedChange = useCallback((panelId: DockablePanelId, detached: boolean) => {
+    setDetachedPanelIds((current) => {
+      if (current.has(panelId) === detached) return current
+      const next = new Set(current)
+      if (detached) next.add(panelId)
+      else next.delete(panelId)
+      return next
+    })
+  }, [])
+
+  const settingsPanelDetached = detachedPanelIds.has('settings')
+  const previewPanelDetached = detachedPanelIds.has('preview')
+  const subtitlePanelDetached = detachedPanelIds.has('subtitles')
+  const timelinePanelDetached = detachedPanelIds.has('timeline')
+  const workspaceLayout = getWorkspaceGridLayout({
+    settingsDetached: settingsPanelDetached,
+    previewDetached: previewPanelDetached,
+    subtitlesDetached: subtitlePanelDetached,
+    settingsWidth: layoutSizes.settingsWidth,
+    subtitlesWidth: layoutSizes.subtitleWidth,
+    minimumSettingsWidth: minSettingsWidth,
+    minimumPreviewWidth: minPreviewWidth,
+    minimumSubtitlesWidth: minSubtitleWidth,
+    resizerSize,
+  })
+
   const editorLayoutStyle = {
-    '--timeline-height': `${layoutSizes.timelineHeight}px`,
+    '--timeline-height': timelinePanelDetached ? '0px' : `${layoutSizes.timelineHeight}px`,
+    '--timeline-resizer-size': timelinePanelDetached ? '0px' : `${resizerSize}px`,
   } as CSSProperties
   const workspaceGridStyle = {
     '--settings-panel-width': `${layoutSizes.settingsWidth}px`,
     '--subtitle-panel-width': `${layoutSizes.subtitleWidth}px`,
+    gridTemplateColumns: workspaceLayout.gridTemplateColumns,
   } as CSSProperties
 
   const notify = useCallback((title: string, description: string, tone: ToastMessage['tone'] = 'info') => {
@@ -704,12 +891,7 @@ function App() {
   const handlePlaybackError = useCallback(() => {
     setPlaying(false)
     setPlaybackActive(false)
-    notify(
-      'Không thể phát video',
-      'Codec video chưa được WebView2 hỗ trợ. Pipeline local vẫn có thể xử lý bằng FFmpeg.',
-      'warning',
-    )
-  }, [notify])
+  }, [])
 
   const handleVoicePlaybackError = useCallback(() => {
     setPlaying(false)
@@ -717,6 +899,14 @@ function App() {
     notify(
       'Không thể phát giọng Việt',
       'Track giọng Việt chưa sẵn sàng hoặc file audio đã thay đổi. Hãy tạo giọng lại.',
+      'warning',
+    )
+  }, [notify])
+
+  const handleBackgroundMusicPlaybackError = useCallback(() => {
+    notify(
+      'Không thể phát nhạc nền',
+      'File nhạc nền không còn sẵn sàng hoặc định dạng không thể phát thử.',
       'warning',
     )
   }, [notify])
@@ -755,6 +945,11 @@ function App() {
           setCurrentTime(0)
           setVoicePreviewBusy(false)
           setVoicePreviewDataUrl(null)
+          setOcrRegionSelectorOpen(false)
+          setOcrPreviewBusy(false)
+          setOcrPreviewResult(null)
+          setOcrPreviewError(null)
+          ocrPreviewRequestRef.current = null
         }
         setCurrentProject(project)
         setProjectBusy(false)
@@ -888,8 +1083,34 @@ function App() {
         )
       }
 
+      if (message.type === 'background-music:busy') {
+        setBackgroundMusicBusy(Boolean(message.busy))
+      }
+
+      if (message.type === 'background-music:cancelled') {
+        setBackgroundMusicBusy(false)
+      }
+
+      if (message.type === 'background-music:completed') {
+        setBackgroundMusicBusy(false)
+        notify(
+          'Đã thêm nhạc nền',
+          `${String(message.fileName ?? 'File nhạc')} đã được lưu trong project.`,
+          'success',
+        )
+      }
+
+      if (message.type === 'background-music:removed') {
+        setBackgroundMusicBusy(false)
+        notify('Đã xóa nhạc nền', 'Video sẽ không còn sử dụng track nhạc nền.', 'success')
+      }
+
       if (message.type === 'job:changed' && typeof message.job === 'object' && message.job !== null) {
         const changedJob = message.job as ProjectInfo['jobs'][number]
+        const changedProjectId = String(message.projectId ?? changedJob.projectId ?? '')
+        if (changedProjectId
+          && currentProjectIdRef.current
+          && changedProjectId !== currentProjectIdRef.current) return
         setCurrentProject((current) => current ? ({
           ...current,
           jobs: current.jobs.some((job) => job.jobId === changedJob.jobId)
@@ -984,6 +1205,10 @@ function App() {
         )
       }
 
+      if (message.type === 'subtitle:cancelled') {
+        setSubtitleBusy(false)
+      }
+
       if (message.type === 'translation:settings:saved') {
         notify(
           'Đã lưu cấu hình dịch',
@@ -1012,6 +1237,7 @@ function App() {
 
       if (message.type === 'voice:cloud:previewed') {
         setVoicePreviewBusy(false)
+        setBackgroundMusicBusy(false)
         setVoicePreviewDataUrl(String(message.audioDataUrl ?? ''))
         notify('FPT.AI đã sẵn sàng', 'API key và giọng đọc đã được kiểm tra thành công.', 'success')
       }
@@ -1124,6 +1350,20 @@ function App() {
           purchaseAttempt.current = null
           purchasePlansRequested.current = false
         }
+      }
+
+      if (message.type === 'ocr:preview:result'
+        && String(message.requestId ?? '') === ocrPreviewRequestRef.current) {
+        setOcrPreviewBusy(false)
+        setOcrPreviewError(null)
+        setOcrPreviewResult(message.result as OcrPreviewResult)
+      }
+
+      if (message.type === 'ocr:preview:failed'
+        && String(message.requestId ?? '') === ocrPreviewRequestRef.current) {
+        setOcrPreviewBusy(false)
+        setOcrPreviewResult(null)
+        setOcrPreviewError(String(message.message ?? 'Không thể quét thử vùng OCR.'))
       }
 
       if (message.type === 'purchase:plans' && Array.isArray(message.plans)) {
@@ -1345,6 +1585,13 @@ function App() {
     return () => window.removeEventListener('keydown', handleShortcut)
   })
 
+  const ocrRegion = normalizeOcrRegion(currentProject?.settings.ocrRegion)
+  const activeRecognitionJob = currentProject?.jobs.find((job) => (
+    ['pending', 'running', 'paused', 'interrupted'].includes(job.status)
+  ))
+  const displayedRecognitionJob = activeRecognitionJob ?? currentProject?.jobs.at(-1)
+  const canStartOcrJob = !displayedRecognitionJob
+    || ['completed', 'cancelled'].includes(displayedRecognitionJob.status)
   const projectRemovalRegions = currentProject?.settings.originalSubtitleRemovalRegions
   const subtitleRemoval: SubtitleRemovalSettings = {
     enabled: currentProject?.settings.removeOriginalSubtitles ?? false,
@@ -1471,6 +1718,17 @@ function App() {
   const sourceAudioAvailable = Boolean(video && video.hasAudio !== false)
   const voicePreviewAvailable = Boolean(currentProject?.voicePlaybackUrl)
   const voiceTrackAvailable = voicePreviewAvailable && !currentProject?.voicePlaybackStale
+  const backgroundMusicAvailable = Boolean(currentProject?.backgroundMusic)
+  const backgroundMusicSettings: BackgroundMusicSettings = {
+    enabled: currentProject?.settings.backgroundMusicEnabled ?? false,
+    volumePercent: currentProject?.settings.backgroundMusicVolumePercent ?? 20,
+    loopEnabled: currentProject?.settings.backgroundMusicLoopEnabled ?? true,
+    startSeconds: currentProject?.settings.backgroundMusicStartSeconds ?? 0,
+    trimStartSeconds: currentProject?.settings.backgroundMusicTrimStartSeconds ?? 0,
+    fadeInSeconds: currentProject?.settings.backgroundMusicFadeInSeconds ?? 1,
+    fadeOutSeconds: currentProject?.settings.backgroundMusicFadeOutSeconds ?? 2,
+    duckingEnabled: currentProject?.settings.backgroundMusicDuckingEnabled ?? true,
+  }
 
   const updateAudioSettings = (next: ProjectAudioSettings, immediate = false) => {
     const normalized: ProjectAudioSettings = {
@@ -1499,6 +1757,52 @@ function App() {
       return
     }
     audioSettingsSaveTimer.current = window.setTimeout(save, 160)
+  }
+
+  const updateBackgroundMusicSettings = (
+    next: BackgroundMusicSettings,
+    immediate = false,
+  ) => {
+    const musicDuration = currentProject?.backgroundMusic?.durationSeconds ?? Number.MAX_SAFE_INTEGER
+    const videoDuration = video?.durationSeconds ?? 24 * 60 * 60
+    const normalized: BackgroundMusicSettings = {
+      enabled: next.enabled && backgroundMusicAvailable,
+      volumePercent: Math.min(100, Math.max(0, next.volumePercent)),
+      loopEnabled: next.loopEnabled,
+      startSeconds: Math.min(videoDuration, Math.max(0, next.startSeconds)),
+      trimStartSeconds: Math.min(Math.max(0, musicDuration - 0.01), Math.max(0, next.trimStartSeconds)),
+      fadeInSeconds: Math.min(30, Math.max(0, next.fadeInSeconds)),
+      fadeOutSeconds: Math.min(30, Math.max(0, next.fadeOutSeconds)),
+      duckingEnabled: next.duckingEnabled,
+    }
+    setCurrentProject((current) => current ? ({
+      ...current,
+      settings: {
+        ...current.settings,
+        backgroundMusicEnabled: normalized.enabled,
+        backgroundMusicVolumePercent: normalized.volumePercent,
+        backgroundMusicLoopEnabled: normalized.loopEnabled,
+        backgroundMusicStartSeconds: normalized.startSeconds,
+        backgroundMusicTrimStartSeconds: normalized.trimStartSeconds,
+        backgroundMusicFadeInSeconds: normalized.fadeInSeconds,
+        backgroundMusicFadeOutSeconds: normalized.fadeOutSeconds,
+        backgroundMusicDuckingEnabled: normalized.duckingEnabled,
+      },
+    }) : current)
+
+    if (!hasNativeHost()) return
+    if (backgroundMusicSettingsSaveTimer.current !== null) {
+      window.clearTimeout(backgroundMusicSettingsSaveTimer.current)
+    }
+    const save = () => {
+      postToHost('project:background-music:settings:update', normalized)
+      backgroundMusicSettingsSaveTimer.current = null
+    }
+    if (immediate) {
+      save()
+      return
+    }
+    backgroundMusicSettingsSaveTimer.current = window.setTimeout(save, 160)
   }
 
   const updateSubtitleSegment = (cueId: string, original: string, translated: string) => {
@@ -1683,6 +1987,51 @@ function App() {
     }) : current)
   }
 
+  if (detachedPanelMode
+    && (authState.status !== 'authenticated' || !authState.account || !authState.entitlements)) {
+    return <div className="detached-panel-loading">Đang đồng bộ bảng điều khiển…</div>
+  }
+
+  const updateOcrRegion = (next: OcrRegion, persist = true) => {
+    const normalized = normalizeOcrRegion(next)
+    setCurrentProject((current) => current ? ({
+      ...current,
+      settings: {
+        ...current.settings,
+        ocrRegion: normalized,
+      },
+    }) : current)
+    if (persist && hasNativeHost()) {
+      postToHost('project:ocr-region:update', normalized)
+    }
+  }
+
+  const requestOcrPreview = (timeSeconds: number, region: OcrRegion) => {
+    setOcrPreviewResult(null)
+    setOcrPreviewError(null)
+    if (!hasNativeHost()) {
+      setOcrPreviewBusy(false)
+      setOcrPreviewResult({ lines: [], averageConfidence: 0 })
+      return
+    }
+
+    ocrPreviewSequenceRef.current += 1
+    const requestId = `ocr-preview-${Date.now()}-${ocrPreviewSequenceRef.current}`
+    ocrPreviewRequestRef.current = requestId
+    setOcrPreviewBusy(true)
+    postToHost('ocr:preview', { requestId, timeSeconds, ...normalizeOcrRegion(region) })
+  }
+
+  const openOcrRegionSelector = () => {
+    setPlaying(false)
+    setPlaybackActive(false)
+    setOcrPreviewBusy(false)
+    setOcrPreviewResult(null)
+    setOcrPreviewError(null)
+    ocrPreviewRequestRef.current = null
+    setOcrRegionSelectorOpen(true)
+  }
+
   if (authState.status !== 'authenticated' || !authState.account || !authState.entitlements) {
     return (
       <AuthScreen
@@ -1769,12 +2118,13 @@ function App() {
             return
           }
           if ((!sourceAudioAvailable || !audioSettings.originalAudioEnabled)
-            && (!voiceTrackAvailable || !audioSettings.vietnameseVoiceEnabled)) {
+            && (!voiceTrackAvailable || !audioSettings.vietnameseVoiceEnabled)
+            && (!backgroundMusicAvailable || !backgroundMusicSettings.enabled)) {
             notify(
               'Chưa có track âm thanh đang bật',
               voiceTrackAvailable
-                ? 'Hãy bật Âm gốc hoặc Giọng Việt trước khi xuất video.'
-                : 'Hãy tạo giọng Việt hoặc bật lại Âm gốc trước khi xuất video.',
+                ? 'Hãy bật Âm gốc, Giọng Việt hoặc Nhạc nền trước khi xuất video.'
+                : 'Hãy tạo giọng Việt, chọn Nhạc nền hoặc bật lại Âm gốc trước khi xuất video.',
               'warning',
             )
             return
@@ -1881,9 +2231,12 @@ function App() {
           style={editorLayoutStyle}
         >
         <div ref={workspaceGridRef} className="workspace-grid" style={workspaceGridStyle}>
+          <DockablePanel panelId="settings" title="Thiết lập" defaultWidth={520} defaultHeight={720} onDetachedChange={handlePanelDetachedChange}>
           <SettingsPanel
             sourceLanguageCode={currentProject?.sourceLanguageCode ?? 'auto'}
             ocrLanguageCode={currentProject?.settings?.ocrLanguageCode ?? 'auto'}
+            ocrRegion={ocrRegion}
+            ocrProcessingProfile={currentProject?.settings?.ocrProcessingProfile ?? 'BALANCED'}
             translationSettings={currentProject?.settings?.translation ?? defaultTranslationSettings}
             subtitleCount={segments.length}
             subtitleRemoval={subtitleRemoval}
@@ -1902,8 +2255,12 @@ function App() {
             pipelineJob={currentProject?.jobs.at(-1) ?? null}
             modelDownloadPercent={modelDownloadPercent}
             jobBusy={jobBusy}
-            onLanguageSettingsChange={(sourceLanguageCode, ocrLanguageCode) => {
-              postToHost('project:settings:update', { sourceLanguageCode, ocrLanguageCode })
+            onLanguageSettingsChange={(sourceLanguageCode, ocrLanguageCode, ocrProcessingProfile) => {
+              postToHost('project:settings:update', {
+                sourceLanguageCode,
+                ocrLanguageCode,
+                ocrProcessingProfile,
+              })
             }}
             onTranslationSettingsChange={(settings, apiKey, clearApiKey) => {
               if (hasNativeHost()) {
@@ -1928,6 +2285,7 @@ function App() {
             }}
             onSubtitleRemovalChange={updateSubtitleRemoval}
             onSubtitleStyleChange={updateSubtitleStyle}
+            onSelectOcrRegion={openOcrRegionSelector}
             onPrepareAudio={() => {
               setJobBusy(true)
               postToHost('job:audio:prepare')
@@ -1943,17 +2301,7 @@ function App() {
               setJobBusy(true)
               postToHost('job:transcribe')
             }}
-            onOcr={() => {
-              const activeTrack = currentProject?.subtitleTracks.find((track) => track.isActive)
-              if (activeTrack
-                && activeTrack.source !== 'PADDLE_OCR_LOCAL'
-                && (activeTrack.translatedCount > 0 || activeTrack.voicedCueCount > 0)
-                && !window.confirm(
-                  `Chuyển sang nhận dạng phụ đề cứng bằng OCR?\n\nBản dịch và giọng của “${activeTrack.displayName}” vẫn được giữ lại và có thể chọn lại sau. OCR chỉ tạo transcript mới, chưa dịch sang tiếng Việt.`,
-                )) return
-              setJobBusy(true)
-              postToHost('job:ocr')
-            }}
+            onOcr={openOcrRegionSelector}
             onPauseJob={(jobId) => {
               setJobBusy(true)
               postToHost('job:pause', { jobId })
@@ -1976,8 +2324,11 @@ function App() {
               postToHost('job:cancel', { jobId })
             }}
           />
+          </DockablePanel>
           <LayoutSeparator
             orientation="vertical"
+            className="layout-resizer--settings-panel"
+            active={workspaceLayout.settingsSeparatorVisible}
             label="Điều chỉnh chiều rộng bảng thiết lập"
             value={layoutSizes.settingsWidth}
             min={minSettingsWidth}
@@ -1985,6 +2336,7 @@ function App() {
             onPointerDown={(event) => beginResize('settings', event)}
             onKeyDown={(event) => resizeWithKeyboard('settings', event)}
           />
+          <DockablePanel panelId="preview" title="Xem trước video" defaultWidth={900} defaultHeight={680} onDetachedChange={handlePanelDetachedChange}>
           <PreviewPanel
             video={video}
             busy={subtitleBusy || jobBusy}
@@ -1996,6 +2348,15 @@ function App() {
             voiceAudioEnabled={audioSettings.vietnameseVoiceEnabled && voicePreviewAvailable}
             voiceVolume={audioSettings.vietnameseVoiceVolumePercent}
             voicePlaybackUrl={currentProject?.voicePlaybackUrl ?? null}
+            backgroundMusic={currentProject?.backgroundMusic ?? null}
+            backgroundMusicEnabled={backgroundMusicSettings.enabled}
+            backgroundMusicVolume={backgroundMusicSettings.volumePercent}
+            backgroundMusicLoopEnabled={backgroundMusicSettings.loopEnabled}
+            backgroundMusicStartSeconds={backgroundMusicSettings.startSeconds}
+            backgroundMusicTrimStartSeconds={backgroundMusicSettings.trimStartSeconds}
+            backgroundMusicFadeInSeconds={backgroundMusicSettings.fadeInSeconds}
+            backgroundMusicFadeOutSeconds={backgroundMusicSettings.fadeOutSeconds}
+            backgroundMusicDuckingEnabled={backgroundMusicSettings.duckingEnabled}
             vietnameseSubtitlesEnabled={vietnameseSubtitlesEnabled}
             subtitleText={segments.find((segment) => (
               currentTime >= segment.start && currentTime < segment.end
@@ -2012,6 +2373,7 @@ function App() {
             }}
             onPlaybackError={handlePlaybackError}
             onVoicePlaybackError={handleVoicePlaybackError}
+            onBackgroundMusicPlaybackError={handleBackgroundMusicPlaybackError}
             onVietnameseSubtitlesEnabledChange={updateVietnameseSubtitlesEnabled}
             onOpenVideo={openVideo}
             onDropVideo={loadBrowserFile}
@@ -2019,8 +2381,11 @@ function App() {
             onSubtitleStyleChange={updateSubtitleStyle}
             onVideoTransformChange={updateVideoTransform}
           />
+          </DockablePanel>
           <LayoutSeparator
             orientation="vertical"
+            className="layout-resizer--subtitles-panel"
+            active={workspaceLayout.subtitlesSeparatorVisible}
             label="Điều chỉnh chiều rộng danh sách phụ đề"
             value={layoutSizes.subtitleWidth}
             min={minSubtitleWidth}
@@ -2028,6 +2393,7 @@ function App() {
             onPointerDown={(event) => beginResize('subtitles', event)}
             onKeyDown={(event) => resizeWithKeyboard('subtitles', event)}
           />
+          <DockablePanel panelId="subtitles" title="Phụ đề và thuộc tính" defaultWidth={560} defaultHeight={720} onDetachedChange={handlePanelDetachedChange}>
           <SubtitlePanel
             key={currentProject?.projectId ?? 'empty-project'}
             segments={segments}
@@ -2076,10 +2442,13 @@ function App() {
             voices={currentProject?.settings.voice.voices ?? []}
             onUpdateVoice={updateSubtitleVoice}
           />
+          </DockablePanel>
         </div>
 
         <LayoutSeparator
           orientation="horizontal"
+          className="layout-resizer--timeline-panel"
+          active={!timelinePanelDetached}
           label="Điều chỉnh chiều cao timeline"
           value={layoutSizes.timelineHeight}
           min={minTimelineHeight}
@@ -2088,6 +2457,7 @@ function App() {
           onKeyDown={(event) => resizeWithKeyboard('timeline', event)}
         />
 
+        <DockablePanel panelId="timeline" title="Timeline" defaultWidth={1180} defaultHeight={460} onDetachedChange={handlePanelDetachedChange}>
         <Timeline
           video={video}
           flipHorizontal={videoTransform.flipHorizontal}
@@ -2104,9 +2474,18 @@ function App() {
           voiceVolume={audioSettings.vietnameseVoiceVolumePercent}
           voiceAudioAvailable={voicePreviewAvailable}
           voiceAudioStale={currentProject?.voicePlaybackStale ?? false}
+          backgroundMusic={currentProject?.backgroundMusic ?? null}
+          backgroundMusicEnabled={backgroundMusicSettings.enabled}
+          backgroundMusicVolume={backgroundMusicSettings.volumePercent}
+          backgroundMusicLoopEnabled={backgroundMusicSettings.loopEnabled}
+          backgroundMusicStartSeconds={backgroundMusicSettings.startSeconds}
+          backgroundMusicTrimStartSeconds={backgroundMusicSettings.trimStartSeconds}
+          backgroundMusicFadeInSeconds={backgroundMusicSettings.fadeInSeconds}
+          backgroundMusicFadeOutSeconds={backgroundMusicSettings.fadeOutSeconds}
+          backgroundMusicDuckingEnabled={backgroundMusicSettings.duckingEnabled}
           selectedId={selectedSegmentId}
           focusRequest={timelineFocusRequest}
-          busy={subtitleBusy || jobBusy}
+          busy={subtitleBusy || jobBusy || backgroundMusicBusy}
           onTogglePlay={togglePlayback}
           onSeek={setCurrentTime}
           onPlaybackRateChange={setPlaybackRate}
@@ -2126,6 +2505,23 @@ function App() {
             ...audioSettings,
             vietnameseVoiceVolumePercent: volume,
           })}
+          onSelectBackgroundMusic={() => {
+            if (!hasNativeHost()) {
+              notify('Chỉ dùng trong ứng dụng', 'Hãy mở bản desktop để chọn file nhạc nền.', 'warning')
+              return
+            }
+            setBackgroundMusicBusy(true)
+            postToHost('background-music:select')
+          }}
+          onRemoveBackgroundMusic={() => {
+            if (backgroundMusicSettingsSaveTimer.current !== null) {
+              window.clearTimeout(backgroundMusicSettingsSaveTimer.current)
+              backgroundMusicSettingsSaveTimer.current = null
+            }
+            setBackgroundMusicBusy(true)
+            postToHost('background-music:remove')
+          }}
+          onBackgroundMusicSettingsChange={updateBackgroundMusicSettings}
           onSelectSegment={setSelectedSegmentId}
           onUpdateSegment={updateSubtitleSegment}
           onUpdateVoiceBoundary={(previousCueId, nextCueId, mode) => {
@@ -2163,6 +2559,7 @@ function App() {
           }}
           onNotify={notify}
         />
+        </DockablePanel>
         </main>
         </EditorErrorBoundary>
       )}
@@ -2177,6 +2574,52 @@ function App() {
           const file = event.target.files?.[0]
           if (file) loadBrowserFile(file)
           event.target.value = ''
+        }}
+      />
+
+      <OcrRegionSelector
+        open={ocrRegionSelectorOpen}
+        video={video}
+        initialRegion={ocrRegion}
+        initialTime={currentTime}
+        videoTransform={videoTransform}
+        previewBusy={ocrPreviewBusy}
+        canStart={canStartOcrJob}
+        previewResult={ocrPreviewResult}
+        previewError={ocrPreviewError}
+        onPreview={requestOcrPreview}
+        onCancel={() => {
+          ocrPreviewRequestRef.current = null
+          setOcrRegionSelectorOpen(false)
+          setOcrPreviewBusy(false)
+          setOcrPreviewResult(null)
+          setOcrPreviewError(null)
+        }}
+        onSave={(region) => {
+          updateOcrRegion(region)
+          setOcrRegionSelectorOpen(false)
+          setOcrPreviewResult(null)
+          setOcrPreviewError(null)
+          notify('Đã lưu vùng OCR', 'Lần quét OCR tiếp theo sẽ chỉ xử lý phần khung đã chọn.', 'success')
+        }}
+        onStart={(region) => {
+          if (!canStartOcrJob) return
+          const activeTrack = currentProject?.subtitleTracks.find((track) => track.isActive)
+          if (activeTrack
+            && activeTrack.source !== 'PADDLE_OCR_LOCAL'
+            && (activeTrack.translatedCount > 0 || activeTrack.voicedCueCount > 0)
+            && !window.confirm(
+              `Chuyển sang nhận dạng phụ đề cứng bằng OCR?\n\nBản dịch và giọng của “${activeTrack.displayName}” vẫn được giữ lại và có thể chọn lại sau. OCR chỉ tạo transcript mới, chưa dịch sang tiếng Việt.`,
+            )) return
+          const normalized = normalizeOcrRegion(region)
+          updateOcrRegion(normalized, false)
+          ocrPreviewRequestRef.current = null
+          setOcrRegionSelectorOpen(false)
+          setOcrPreviewBusy(false)
+          setOcrPreviewResult(null)
+          setOcrPreviewError(null)
+          setJobBusy(true)
+          postToHost('job:ocr', { ocrRegion: normalized })
         }}
       />
 

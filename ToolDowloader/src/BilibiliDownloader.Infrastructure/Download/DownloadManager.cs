@@ -232,6 +232,7 @@ public sealed class DownloadManager : BackgroundService, IDownloadManager
             var resolvedRequest = runtime.Request with
             {
                 Stream = selectedStream,
+                Duration = video.Duration,
                 OutputPath = outputPath
             };
 

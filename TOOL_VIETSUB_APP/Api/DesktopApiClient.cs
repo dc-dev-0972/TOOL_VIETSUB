@@ -18,7 +18,7 @@ public sealed class DesktopApiClient : IDisposable
             UriKind.Absolute);
         if (baseUri.Scheme != Uri.UriSchemeHttps && !baseUri.IsLoopback)
         {
-            throw new InvalidOperationException("TOOL_VIETSUB API must use HTTPS outside localhost.");
+            throw new InvalidOperationException("TOOL VIETSUB API must use HTTPS outside localhost.");
         }
 
         _httpClient = new HttpClient
@@ -26,7 +26,7 @@ public sealed class DesktopApiClient : IDisposable
             BaseAddress = baseUri,
             Timeout = TimeSpan.FromSeconds(20),
         };
-        _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("TOOL-VIETSUB-APP/1.0");
+        _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("TOOL-VIETSUB-App/1.0");
     }
 
     public void SetAccessToken(string? accessToken)
@@ -104,6 +104,35 @@ public sealed class DesktopApiClient : IDisposable
         SendAsync<EntitlementsResponse>(
             HttpMethod.Get,
             "api/v1/account/entitlements",
+            body: null,
+            authenticated: true,
+            cancellationToken);
+
+    public Task<IReadOnlyList<PlanCatalogItemResponse>> GetPlansAsync(
+        CancellationToken cancellationToken) =>
+        SendAsync<IReadOnlyList<PlanCatalogItemResponse>>(
+            HttpMethod.Get,
+            "api/v1/account/plans",
+            body: null,
+            authenticated: true,
+            cancellationToken);
+
+    public Task<PurchaseCheckoutResponse> CreatePurchaseCheckoutAsync(
+        CreatePurchaseCheckoutApiRequest request,
+        CancellationToken cancellationToken) =>
+        SendAsync<PurchaseCheckoutResponse>(
+            HttpMethod.Post,
+            "api/v1/purchases/checkout",
+            request,
+            authenticated: true,
+            cancellationToken);
+
+    public Task<PurchaseCheckoutResponse> GetPurchaseCheckoutStatusAsync(
+        string orderNumber,
+        CancellationToken cancellationToken) =>
+        SendAsync<PurchaseCheckoutResponse>(
+            HttpMethod.Get,
+            $"api/v1/purchases/{Uri.EscapeDataString(orderNumber)}/status",
             body: null,
             authenticated: true,
             cancellationToken);
@@ -186,6 +215,57 @@ public sealed class DesktopApiClient : IDisposable
         SendAsync<QuotaReservationApiResponse>(
             HttpMethod.Post,
             $"api/v1/usage/reservations/{reservationId:D}/release",
+            body: null,
+            authenticated: true,
+            cancellationToken);
+
+    public Task<CloudAuthorizationApiResponse> AuthorizeCloudAccessAsync(
+        AuthorizeCloudAccessApiRequest request,
+        CancellationToken cancellationToken) =>
+        SendAsync<CloudAuthorizationApiResponse>(
+            HttpMethod.Post,
+            "api/v1/cloud/authorize",
+            request,
+            authenticated: true,
+            cancellationToken);
+
+    public Task<CloudReservationApiResponse> CommitCloudUsageAsync(
+        Guid reservationId,
+        CommitCloudUsageApiRequest request,
+        CancellationToken cancellationToken) =>
+        SendAsync<CloudReservationApiResponse>(
+            HttpMethod.Post,
+            $"api/v1/cloud/reservations/{reservationId:D}/commit",
+            request,
+            authenticated: true,
+            cancellationToken);
+
+    public Task<CloudReservationApiResponse> ReleaseCloudUsageAsync(
+        Guid reservationId,
+        CancellationToken cancellationToken) =>
+        SendAsync<CloudReservationApiResponse>(
+            HttpMethod.Post,
+            $"api/v1/cloud/reservations/{reservationId:D}/release",
+            body: null,
+            authenticated: true,
+            cancellationToken);
+
+    public Task<CloudReservationApiResponse> GetCloudReservationAsync(
+        Guid reservationId,
+        CancellationToken cancellationToken) =>
+        SendAsync<CloudReservationApiResponse>(
+            HttpMethod.Get,
+            $"api/v1/cloud/reservations/{reservationId:D}",
+            body: null,
+            authenticated: true,
+            cancellationToken);
+
+    public Task<CloudQuotaBalanceApiResponse> GetCloudBalanceAsync(
+        string unitCode,
+        CancellationToken cancellationToken) =>
+        SendAsync<CloudQuotaBalanceApiResponse>(
+            HttpMethod.Get,
+            $"api/v1/cloud/balance?unitCode={Uri.EscapeDataString(unitCode)}",
             body: null,
             authenticated: true,
             cancellationToken);

@@ -57,6 +57,7 @@ public sealed partial class SrtService
         {
             LanguageCode = NormalizeLanguage(languageCode),
             Source = "IMPORTED_SRT",
+            DisplayName = SubtitleTrackResolver.ResolveDisplayName("IMPORTED_SRT"),
             Cues = cues,
         };
         var relativePath = Path.Combine("subtitles", $"imported-{track.TrackId:N}.srt");
@@ -76,6 +77,7 @@ public sealed partial class SrtService
         }
 
         project.SubtitleTracks.Add(track);
+        project.ActiveSubtitleTrackId = track.TrackId;
         await _workspace.SaveAsync(project, cancellationToken);
         return track;
     }
@@ -87,10 +89,7 @@ public sealed partial class SrtService
         string translatedText,
         CancellationToken cancellationToken)
     {
-        var cue = project.SubtitleTracks
-            .SelectMany(track => track.Cues)
-            .SingleOrDefault(item => item.CueId == cueId)
-            ?? throw new SrtException("SUBTITLE_CUE_NOT_FOUND", "Không tìm thấy phân đoạn phụ đề.");
+        var (track, cue, _) = FindCue(project, cueId);
         var original = NormalizeText(originalText);
         var translated = NormalizeText(translatedText, allowEmpty: true);
         var voiceChanged = !string.Equals(cue.TranslatedText, translated, StringComparison.Ordinal);
@@ -111,7 +110,7 @@ public sealed partial class SrtService
         }
         if (voiceChanged)
         {
-            InvalidateVoice(project, cue.CueId);
+            InvalidateVoice(project, track, cue.CueId);
         }
 
         await _workspace.SaveAsync(project, cancellationToken);
@@ -164,6 +163,9 @@ public sealed partial class SrtService
         CancellationToken cancellationToken)
     {
         var (track, cue, index) = FindCue(project, cueId);
+        var followingCueId = index + 1 < track.Cues.Count
+            ? track.Cues[index + 1].CueId
+            : (Guid?)null;
         if (positionMilliseconds <= cue.StartMilliseconds + 100
             || positionMilliseconds >= cue.EndMilliseconds - 100)
         {
@@ -191,7 +193,15 @@ public sealed partial class SrtService
         cue.OriginalLocked = true;
         cue.TranslationLocked = !string.IsNullOrWhiteSpace(translatedLeft);
         track.Cues.Insert(index + 1, right);
-        InvalidateVoice(project, cue.CueId);
+        if (followingCueId is Guid nextCueId)
+        {
+            foreach (var boundary in project.VoicePhraseBoundaries.Where(boundary =>
+                boundary.PreviousCueId == cue.CueId && boundary.NextCueId == nextCueId))
+            {
+                boundary.PreviousCueId = right.CueId;
+            }
+        }
+        InvalidateVoice(project, track, cue.CueId);
         await _workspace.SaveAsync(project, cancellationToken);
     }
 
@@ -201,7 +211,7 @@ public sealed partial class SrtService
         long positionMilliseconds,
         CancellationToken cancellationToken)
     {
-        var (_, cue, _) = FindCue(project, cueId);
+        var (track, cue, _) = FindCue(project, cueId);
         var duration = project.SourceVideo?.Metadata.DurationSeconds * 1000d;
         if (positionMilliseconds < 0
             || positionMilliseconds >= cue.EndMilliseconds - 100
@@ -213,7 +223,8 @@ public sealed partial class SrtService
         }
 
         cue.StartMilliseconds = positionMilliseconds;
-        project.AudioTracks.RemoveAll(item => item.Role == "VOICE_TIMELINE");
+        cue.VoiceTiming = null;
+        VoiceTimelinePreviewState.MarkStale(project, track.TrackId);
         await _workspace.SaveAsync(project, cancellationToken);
     }
 
@@ -251,6 +262,7 @@ public sealed partial class SrtService
             TranslationLocked = !string.IsNullOrWhiteSpace(cue.TranslatedText),
         };
         track.Cues.Insert(index + 1, copy);
+        VoiceTimelinePreviewState.MarkStale(project, track.TrackId);
         await _workspace.SaveAsync(project, cancellationToken);
         return copy.CueId;
     }
@@ -262,7 +274,9 @@ public sealed partial class SrtService
     {
         var (track, _, index) = FindCue(project, cueId);
         track.Cues.RemoveAt(index);
-        InvalidateVoice(project, cueId);
+        project.VoicePhraseBoundaries.RemoveAll(boundary =>
+            boundary.PreviousCueId == cueId || boundary.NextCueId == cueId);
+        InvalidateVoice(project, track, cueId);
         await _workspace.SaveAsync(project, cancellationToken);
     }
 
@@ -271,7 +285,7 @@ public sealed partial class SrtService
         string destinationPath,
         CancellationToken cancellationToken)
     {
-        var track = project.SubtitleTracks.LastOrDefault()
+        var track = SubtitleTrackResolver.GetActive(project)
             ?? throw new SrtException("SUBTITLE_TRACK_MISSING", "Dự án chưa có phụ đề để xuất.");
         var fullPath = Path.GetFullPath(destinationPath);
         if (!string.Equals(Path.GetExtension(fullPath), ".srt", StringComparison.OrdinalIgnoreCase))
@@ -351,11 +365,10 @@ public sealed partial class SrtService
         ProjectManifest project,
         Guid cueId)
     {
-        foreach (var track in project.SubtitleTracks)
-        {
-            var index = track.Cues.FindIndex(item => item.CueId == cueId);
-            if (index >= 0) return (track, track.Cues[index], index);
-        }
+        SubtitleTrackResolver.Normalize(project);
+        var track = SubtitleTrackResolver.GetActive(project);
+        var index = track?.Cues.FindIndex(item => item.CueId == cueId) ?? -1;
+        if (track is not null && index >= 0) return (track, track.Cues[index], index);
 
         throw new SrtException("SUBTITLE_CUE_NOT_FOUND", "Không tìm thấy phân đoạn phụ đề.");
     }
@@ -369,10 +382,25 @@ public sealed partial class SrtService
         return (string.Join(' ', words[..split]), string.Join(' ', words[split..]));
     }
 
-    private static void InvalidateVoice(ProjectManifest project, Guid cueId) =>
+    private static void InvalidateVoice(
+        ProjectManifest project,
+        SubtitleDocument track,
+        Guid cueId)
+    {
+        var cue = project.SubtitleTracks
+            .SelectMany(track => track.Cues)
+            .SingleOrDefault(item => item.CueId == cueId);
+        if (cue is not null)
+        {
+            cue.VoiceTiming = null;
+        }
+
+        VoiceTimelinePreviewState.MarkStale(project, track.TrackId);
         project.AudioTracks.RemoveAll(item =>
-            item.Role == "VOICE_TIMELINE"
-            || (item.Role == "VOICE_CUE" && item.CueId == cueId));
+            item.SourceSubtitleTrackId == track.TrackId
+            && ((item.Role == "VOICE_CUE" && item.CueId == cueId)
+                || (item.Role == "VOICE_PHRASE" && item.CueIds.Contains(cueId))));
+    }
 
     public static string Serialize(
         IReadOnlyList<SubtitleCue> cues,

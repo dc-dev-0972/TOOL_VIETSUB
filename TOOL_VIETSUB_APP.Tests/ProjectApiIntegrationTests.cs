@@ -13,10 +13,9 @@ namespace TOOL_VIETSUB_APP.Tests;
 [Collection("SQL Server integration")]
 public sealed class ProjectApiIntegrationTests
 {
-    private const string ConnectionString =
-        "Data Source=DUNGDEV;Initial Catalog=TOOL_VIETSUB;Integrated Security=True;Trust Server Certificate=True";
+    private static string ConnectionString => TestDatabase.ConnectionString;
 
-    [Fact]
+    [SqlServerFact]
     public async Task List_ExecutesOwnerScopedProjectionOnSqlServer()
     {
         var projectId = Guid.NewGuid();

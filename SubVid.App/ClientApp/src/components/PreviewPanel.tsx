@@ -46,6 +46,7 @@ import {
   withSubtitleRemovalRegions,
 } from '../lib/subtitleRemoval'
 import type {
+  BackgroundMusicInfo,
   SubtitleRemovalRegion,
   SubtitleRemovalSettings,
   SubtitleStyleSettings,
@@ -53,6 +54,7 @@ import type {
   VideoTransformSettings,
 } from '../types'
 import { IconButton } from './Ui'
+import { getBackgroundMusicPreviewTime } from '../lib/backgroundMusic'
 
 type PreviewPanelProps = {
   video: VideoInfo | null
@@ -65,6 +67,15 @@ type PreviewPanelProps = {
   voiceAudioEnabled: boolean
   voiceVolume: number
   voicePlaybackUrl: string | null
+  backgroundMusic: BackgroundMusicInfo | null
+  backgroundMusicEnabled: boolean
+  backgroundMusicVolume: number
+  backgroundMusicLoopEnabled: boolean
+  backgroundMusicStartSeconds: number
+  backgroundMusicTrimStartSeconds: number
+  backgroundMusicFadeInSeconds: number
+  backgroundMusicFadeOutSeconds: number
+  backgroundMusicDuckingEnabled: boolean
   vietnameseSubtitlesEnabled: boolean
   subtitleText: string
   subtitleRemoval: SubtitleRemovalSettings
@@ -76,6 +87,7 @@ type PreviewPanelProps = {
   onPlaybackEnded: () => void
   onPlaybackError: () => void
   onVoicePlaybackError: () => void
+  onBackgroundMusicPlaybackError: () => void
   onVietnameseSubtitlesEnabledChange: (enabled: boolean) => void
   onOpenVideo: () => void
   onDropVideo: (file: File) => void
@@ -158,6 +170,15 @@ export function PreviewPanel({
   voiceAudioEnabled,
   voiceVolume,
   voicePlaybackUrl,
+  backgroundMusic,
+  backgroundMusicEnabled,
+  backgroundMusicVolume,
+  backgroundMusicLoopEnabled,
+  backgroundMusicStartSeconds,
+  backgroundMusicTrimStartSeconds,
+  backgroundMusicFadeInSeconds,
+  backgroundMusicFadeOutSeconds,
+  backgroundMusicDuckingEnabled,
   vietnameseSubtitlesEnabled,
   subtitleText,
   subtitleRemoval,
@@ -169,6 +190,7 @@ export function PreviewPanel({
   onPlaybackEnded,
   onPlaybackError,
   onVoicePlaybackError,
+  onBackgroundMusicPlaybackError,
   onVietnameseSubtitlesEnabledChange,
   onOpenVideo,
   onDropVideo,
@@ -180,7 +202,6 @@ export function PreviewPanel({
   const [zoom, setZoom] = useState(100)
   const [viewMode, setViewMode] = useState<PreviewViewMode>('fit')
   const [dragging, setDragging] = useState(false)
-  const [playbackFailed, setPlaybackFailed] = useState(false)
   const [playControlVisible, setPlayControlVisible] = useState(true)
   const [compactToolsOpen, setCompactToolsOpen] = useState(false)
   const [sizeEditorOpen, setSizeEditorOpen] = useState(false)
@@ -199,6 +220,7 @@ export function PreviewPanel({
   const stageRef = useRef<HTMLDivElement>(null)
   const playerRef = useRef<HTMLVideoElement>(null)
   const voicePlayerRef = useRef<HTMLAudioElement>(null)
+  const backgroundMusicPlayerRef = useRef<HTMLAudioElement>(null)
   const playerShellRef = useRef<HTMLDivElement>(null)
   const playControlTimerRef = useRef<number | null>(null)
   const compactToolsRef = useRef<HTMLDivElement>(null)
@@ -242,11 +264,12 @@ export function PreviewPanel({
   useEffect(() => {
     if (!pendingRemovalRegionId) return
 
+    const ownerWindow = stageRef.current?.ownerDocument.defaultView ?? window
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setPendingRemovalRegionId(null)
     }
-    window.addEventListener('keydown', closeOnEscape)
-    return () => window.removeEventListener('keydown', closeOnEscape)
+    ownerWindow.addEventListener('keydown', closeOnEscape)
+    return () => ownerWindow.removeEventListener('keydown', closeOnEscape)
   }, [pendingRemovalRegionId])
 
   useEffect(() => {
@@ -258,9 +281,11 @@ export function PreviewPanel({
   useEffect(() => {
     if (!compactToolsOpen) return
 
+    const ownerDocument = compactToolsRef.current?.ownerDocument ?? document
+    const OwnerNode = ownerDocument.defaultView?.Node ?? Node
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target
-      if (target instanceof Node && !compactToolsRef.current?.contains(target)) {
+      if (target instanceof OwnerNode && !compactToolsRef.current?.contains(target)) {
         setCompactToolsOpen(false)
       }
     }
@@ -268,20 +293,22 @@ export function PreviewPanel({
       if (event.key === 'Escape') setCompactToolsOpen(false)
     }
 
-    document.addEventListener('pointerdown', handlePointerDown)
-    document.addEventListener('keydown', handleKeyDown)
+    ownerDocument.addEventListener('pointerdown', handlePointerDown)
+    ownerDocument.addEventListener('keydown', handleKeyDown)
     return () => {
-      document.removeEventListener('pointerdown', handlePointerDown)
-      document.removeEventListener('keydown', handleKeyDown)
+      ownerDocument.removeEventListener('pointerdown', handlePointerDown)
+      ownerDocument.removeEventListener('keydown', handleKeyDown)
     }
   }, [compactToolsOpen])
 
   useEffect(() => {
     if (!sizeEditorOpen) return
 
+    const ownerDocument = sizeEditorRef.current?.ownerDocument ?? document
+    const OwnerNode = ownerDocument.defaultView?.Node ?? Node
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target
-      if (target instanceof Node && !sizeEditorRef.current?.contains(target)) {
+      if (target instanceof OwnerNode && !sizeEditorRef.current?.contains(target)) {
         setSizeEditorOpen(false)
       }
     }
@@ -289,11 +316,11 @@ export function PreviewPanel({
       if (event.key === 'Escape') setSizeEditorOpen(false)
     }
 
-    document.addEventListener('pointerdown', handlePointerDown)
-    document.addEventListener('keydown', handleKeyDown)
+    ownerDocument.addEventListener('pointerdown', handlePointerDown)
+    ownerDocument.addEventListener('keydown', handleKeyDown)
     return () => {
-      document.removeEventListener('pointerdown', handlePointerDown)
-      document.removeEventListener('keydown', handleKeyDown)
+      ownerDocument.removeEventListener('pointerdown', handlePointerDown)
+      ownerDocument.removeEventListener('keydown', handleKeyDown)
     }
   }, [sizeEditorOpen])
 
@@ -356,13 +383,16 @@ export function PreviewPanel({
   useEffect(() => {
     const player = playerRef.current
     const voicePlayer = voicePlayerRef.current
+    const musicPlayer = backgroundMusicPlayerRef.current
     if (player) player.playbackRate = playbackRate
     if (voicePlayer) voicePlayer.playbackRate = playbackRate
+    if (musicPlayer) musicPlayer.playbackRate = playbackRate
   }, [playbackRate])
 
   useEffect(() => {
     const player = playerRef.current
     const voicePlayer = voicePlayerRef.current
+    const musicPlayer = backgroundMusicPlayerRef.current
     if (player) {
       player.muted = !originalAudioEnabled
       player.volume = Math.min(1, Math.max(0, sourceVolume / 100))
@@ -371,26 +401,100 @@ export function PreviewPanel({
       voicePlayer.muted = !voiceAudioEnabled
       voicePlayer.volume = Math.min(1, Math.max(0, voiceVolume / 100))
     }
-  }, [originalAudioEnabled, sourceVolume, voiceAudioEnabled, voiceVolume])
+    if (musicPlayer) {
+      const playableDuration = Math.max(
+        0,
+        (backgroundMusic?.durationSeconds ?? 0) - backgroundMusicTrimStartSeconds,
+      )
+      const musicEnd = backgroundMusicLoopEnabled
+        ? video?.durationSeconds ?? Number.POSITIVE_INFINITY
+        : backgroundMusicStartSeconds + playableDuration
+      const elapsed = currentTime - backgroundMusicStartSeconds
+      const remaining = musicEnd - currentTime
+      const fadeInGain = backgroundMusicFadeInSeconds > 0
+        ? Math.min(1, Math.max(0, elapsed / backgroundMusicFadeInSeconds))
+        : 1
+      const fadeOutGain = backgroundMusicFadeOutSeconds > 0
+        ? Math.min(1, Math.max(0, remaining / backgroundMusicFadeOutSeconds))
+        : 1
+      const duckingGain = backgroundMusicDuckingEnabled
+        && voiceAudioEnabled
+        && subtitleText.trim()
+        ? 0.35
+        : 1
+      musicPlayer.muted = !backgroundMusicEnabled
+      musicPlayer.volume = Math.min(
+        1,
+        Math.max(0, backgroundMusicVolume / 100 * fadeInGain * fadeOutGain * duckingGain),
+      )
+    }
+  }, [
+    originalAudioEnabled,
+    sourceVolume,
+    voiceAudioEnabled,
+    voiceVolume,
+    backgroundMusic,
+    backgroundMusicEnabled,
+    backgroundMusicVolume,
+    backgroundMusicLoopEnabled,
+    backgroundMusicStartSeconds,
+    backgroundMusicTrimStartSeconds,
+    backgroundMusicFadeInSeconds,
+    backgroundMusicFadeOutSeconds,
+    backgroundMusicDuckingEnabled,
+    currentTime,
+    subtitleText,
+    video?.durationSeconds,
+  ])
 
   useEffect(() => {
     const player = playerRef.current
     const voicePlayer = voicePlayerRef.current
+    const musicPlayer = backgroundMusicPlayerRef.current
     if (player && Math.abs(player.currentTime - currentTime) > 0.2) {
       player.currentTime = currentTime
     }
     if (voicePlayer && Math.abs(voicePlayer.currentTime - currentTime) > 0.16) {
       voicePlayer.currentTime = currentTime
     }
-  }, [currentTime, voicePlaybackUrl])
+    if (musicPlayer && backgroundMusic) {
+      const musicTime = getBackgroundMusicPreviewTime(
+        currentTime,
+        backgroundMusic.durationSeconds,
+        backgroundMusicStartSeconds,
+        backgroundMusicTrimStartSeconds,
+        backgroundMusicLoopEnabled,
+      )
+      if (musicTime === null || !backgroundMusicEnabled) {
+        musicPlayer.pause()
+      } else {
+        if (musicPlayer.readyState > 0 && Math.abs(musicPlayer.currentTime - musicTime) > 0.2) {
+          musicPlayer.currentTime = musicTime
+        }
+        if (playing && musicPlayer.paused) {
+          void musicPlayer.play().catch(onBackgroundMusicPlaybackError)
+        }
+      }
+    }
+  }, [
+    currentTime,
+    voicePlaybackUrl,
+    backgroundMusic,
+    backgroundMusicEnabled,
+    backgroundMusicLoopEnabled,
+    backgroundMusicStartSeconds,
+    backgroundMusicTrimStartSeconds,
+    playing,
+    onBackgroundMusicPlaybackError,
+  ])
 
   useEffect(() => {
     const player = playerRef.current
     const voicePlayer = voicePlayerRef.current
+    const musicPlayer = backgroundMusicPlayerRef.current
     if (!player) return
     if (playing) {
       void player.play().catch(() => {
-        setPlaybackFailed(true)
         onPlaybackError()
       })
       if (voicePlayer && voiceAudioEnabled && voicePlaybackUrl) {
@@ -399,14 +503,41 @@ export function PreviewPanel({
         }
         void voicePlayer.play().catch(onVoicePlaybackError)
       }
+      if (musicPlayer && backgroundMusicEnabled && backgroundMusic) {
+        const musicTime = getBackgroundMusicPreviewTime(
+          player.currentTime,
+          backgroundMusic.durationSeconds,
+          backgroundMusicStartSeconds,
+          backgroundMusicTrimStartSeconds,
+          backgroundMusicLoopEnabled,
+        )
+        if (musicTime !== null) {
+          if (musicPlayer.readyState > 0 && Math.abs(musicPlayer.currentTime - musicTime) > 0.08) {
+            musicPlayer.currentTime = musicTime
+          }
+          void musicPlayer.play().catch(onBackgroundMusicPlaybackError)
+        }
+      }
     } else {
       player.pause()
       voicePlayer?.pause()
+      musicPlayer?.pause()
     }
-  }, [playing, onPlaybackError, onVoicePlaybackError, voiceAudioEnabled, voicePlaybackUrl])
+  }, [
+    playing,
+    onPlaybackError,
+    onVoicePlaybackError,
+    onBackgroundMusicPlaybackError,
+    voiceAudioEnabled,
+    voicePlaybackUrl,
+    backgroundMusic,
+    backgroundMusicEnabled,
+    backgroundMusicLoopEnabled,
+    backgroundMusicStartSeconds,
+    backgroundMusicTrimStartSeconds,
+  ])
 
   useEffect(() => {
-    setPlaybackFailed(false)
     setViewMode('fit')
     setZoom(100)
     setCustomPreviewSize(null)
@@ -1152,7 +1283,6 @@ export function PreviewPanel({
                     if (player.videoWidth > 0 && player.videoHeight > 0) {
                       setMediaSize({ width: player.videoWidth, height: player.videoHeight })
                     }
-                    setPlaybackFailed(false)
                   }}
                   onTimeUpdate={(event) => onTimeUpdate(event.currentTarget.currentTime)}
                   onPlaying={() => onPlaybackStateChange('playing')}
@@ -1164,7 +1294,6 @@ export function PreviewPanel({
                   )}
                   onEnded={onPlaybackEnded}
                   onError={() => {
-                    setPlaybackFailed(true)
                     onPlaybackError()
                   }}
                 />
@@ -1179,6 +1308,34 @@ export function PreviewPanel({
                       voicePlayer.currentTime = Math.min(currentTime, voicePlayer.duration || currentTime)
                     }}
                     onError={onVoicePlaybackError}
+                  />
+                ) : null}
+                {backgroundMusic ? (
+                  <audio
+                    key={backgroundMusic.mediaId}
+                    ref={backgroundMusicPlayerRef}
+                    src={backgroundMusic.playbackUrl}
+                    preload="auto"
+                    aria-hidden="true"
+                    onLoadedMetadata={(event) => {
+                      const musicTime = getBackgroundMusicPreviewTime(
+                        currentTime,
+                        backgroundMusic.durationSeconds,
+                        backgroundMusicStartSeconds,
+                        backgroundMusicTrimStartSeconds,
+                        backgroundMusicLoopEnabled,
+                      )
+                      if (musicTime !== null) event.currentTarget.currentTime = musicTime
+                    }}
+                    onEnded={(event) => {
+                      if (!playing || !backgroundMusicEnabled || !backgroundMusicLoopEnabled) return
+                      event.currentTarget.currentTime = Math.min(
+                        backgroundMusicTrimStartSeconds,
+                        Math.max(0, event.currentTarget.duration - 0.001),
+                      )
+                      void event.currentTarget.play().catch(onBackgroundMusicPlaybackError)
+                    }}
+                    onError={onBackgroundMusicPlaybackError}
                   />
                 ) : null}
                 {subtitleRemoval.enabled ? draftRemovalRegions.map((region, index) => (
@@ -1247,11 +1404,6 @@ export function PreviewPanel({
                 >
                   {playing ? <Pause size={22} fill="currentColor" /> : <Play size={24} fill="currentColor" />}
                 </button>
-                {playbackFailed ? (
-                  <div className="video-playback-error" role="alert">
-                    Codec này chưa phát được trong WebView2. FFmpeg vẫn có thể xử lý video.
-                  </div>
-                ) : null}
                 </div>
                 {subtitleRemoval.enabled ? (
                   <div

@@ -1,4 +1,5 @@
 using System.Text;
+using System.Diagnostics;
 using TOOL_VIETSUB_APP.Core;
 using TOOL_VIETSUB_APP.LocalAi;
 using TOOL_VIETSUB_APP.Subtitles;
@@ -7,11 +8,14 @@ namespace TOOL_VIETSUB_APP.Jobs;
 
 public sealed class TranscriptionJobExecutor : ILocalJobExecutor
 {
+    internal const double LongFormThresholdSeconds = 30 * 60;
+    private const int LongFormCheckpointCueBatchSize = 50;
     private readonly AppPaths _paths;
     private readonly ProjectWorkspaceService _workspace;
     private readonly ProjectManifest _project;
     private readonly ILocalSpeechRecognizer _recognizer;
     private readonly Func<ILocalJobExecutor> _audioExecutorFactory;
+    private readonly ILongFormAudioChunkExtractor? _longFormChunkExtractor;
     private readonly string? _languageCode;
 
     public TranscriptionJobExecutor(
@@ -20,7 +24,8 @@ public sealed class TranscriptionJobExecutor : ILocalJobExecutor
         ProjectManifest project,
         ILocalSpeechRecognizer recognizer,
         Func<ILocalJobExecutor>? audioExecutorFactory = null,
-        string? languageCode = null)
+        string? languageCode = null,
+        ILongFormAudioChunkExtractor? longFormChunkExtractor = null)
     {
         _paths = paths;
         _workspace = workspace;
@@ -28,6 +33,7 @@ public sealed class TranscriptionJobExecutor : ILocalJobExecutor
         _recognizer = recognizer;
         _audioExecutorFactory = audioExecutorFactory ?? (() => new AudioExtractionJobExecutor(paths, project));
         _languageCode = languageCode;
+        _longFormChunkExtractor = longFormChunkExtractor;
     }
 
     public async Task ExecuteAsync(
@@ -35,16 +41,49 @@ public sealed class TranscriptionJobExecutor : ILocalJobExecutor
         Func<JobProgressUpdate, ValueTask> reportProgress,
         CancellationToken cancellationToken)
     {
-        var source = _project.SourceVideo
-            ?? throw new LocalJobException("MEDIA_SOURCE_MISSING", "Dự án chưa có video nguồn.", retryable: false);
-        if (!source.Metadata.HasAudio)
+        var stopwatch = Stopwatch.StartNew();
+        try
         {
-            throw new LocalJobException(
-                "MEDIA_AUDIO_MISSING",
-                "Video không có audio để nhận dạng giọng nói.",
-                retryable: false);
-        }
+            var source = _project.SourceVideo
+                ?? throw new LocalJobException("MEDIA_SOURCE_MISSING", "Dự án chưa có video nguồn.", retryable: false);
+            if (!source.Metadata.HasAudio)
+            {
+                throw new LocalJobException(
+                    "MEDIA_AUDIO_MISSING",
+                    "Video không có audio để nhận dạng giọng nói.",
+                    retryable: false);
+            }
 
+            if (source.Metadata.DurationSeconds >= LongFormThresholdSeconds)
+            {
+                await ExecuteLongFormAsync(source, job, reportProgress, cancellationToken);
+                return;
+            }
+
+            await ExecuteSingleAudioAsync(source, job, reportProgress, cancellationToken);
+        }
+        finally
+        {
+            stopwatch.Stop();
+            var mediaDuration = Math.Max(0, _project.SourceVideo?.Metadata.DurationSeconds ?? 0);
+            job.RecognitionMetrics = new RecognitionJobMetrics
+            {
+                Engine = "WHISPER_LOCAL",
+                MediaDurationSeconds = mediaDuration,
+                ElapsedSeconds = stopwatch.Elapsed.TotalSeconds,
+                RealtimeFactor = mediaDuration <= 0
+                    ? 0
+                    : stopwatch.Elapsed.TotalSeconds / mediaDuration,
+            };
+        }
+    }
+
+    private async Task ExecuteSingleAudioAsync(
+        LocalMediaReference source,
+        LocalJob job,
+        Func<JobProgressUpdate, ValueTask> reportProgress,
+        CancellationToken cancellationToken)
+    {
         var audio = FindSourceAudio();
         if (audio is null || audio.WorkspaceRelativePath is null
             || !File.Exists(_paths.GetProjectPath(_project.ProjectId, audio.WorkspaceRelativePath)))
@@ -71,27 +110,11 @@ public sealed class TranscriptionJobExecutor : ILocalJobExecutor
         }
 
         var audioPath = _paths.GetProjectPath(_project.ProjectId, audio.WorkspaceRelativePath);
-        var requestedLanguage = LocalLanguageCodes.NormalizeSource(_languageCode)
-            ?? LocalLanguageCodes.NormalizeSource(_project.SourceLanguageCode);
-        var track = _project.SubtitleTracks.LastOrDefault(item => item.Source == "WHISPER_LOCAL");
-        if (track is null)
-        {
-            track = new SubtitleDocument
-            {
-                Source = "WHISPER_LOCAL",
-                LanguageCode = requestedLanguage ?? "und",
-            };
-            _project.SubtitleTracks.Add(track);
-        }
-
-        if (requestedLanguage is not null)
-        {
-            _project.SourceLanguageCode = requestedLanguage;
-            track.LanguageCode = requestedLanguage;
-        }
-
+        var requestedLanguage = ResolveRequestedLanguage();
+        var track = GetOrCreateWhisperTrack(job, requestedLanguage);
         if (job.AttemptCount <= 1)
         {
+            BeginRecognitionRevision(track, job);
             track.Cues.RemoveAll(cue => !cue.OriginalLocked);
         }
 
@@ -100,6 +123,7 @@ public sealed class TranscriptionJobExecutor : ILocalJobExecutor
             : 0;
         var durationMilliseconds = Math.Max(1, (long)(source.Metadata.DurationSeconds * 1000));
         var recognized = 0;
+        var unsaved = 0;
         await reportProgress(new JobProgressUpdate(
             "TRANSCRIBE",
             checkpointMilliseconds * 100d / durationMilliseconds,
@@ -117,33 +141,20 @@ public sealed class TranscriptionJobExecutor : ILocalJobExecutor
                 continue;
             }
 
-            if (!track.Cues.Any(cue => cue.OriginalLocked && Overlaps(cue, segment)))
+            if (MergeRecognizedSegment(track, segment))
             {
-                track.Cues.RemoveAll(cue =>
-                    !cue.OriginalLocked
-                    && cue.StartMilliseconds < segment.EndMilliseconds
-                    && cue.EndMilliseconds > segment.StartMilliseconds);
-                track.Cues.Add(new SubtitleCue
-                {
-                    StartMilliseconds = segment.StartMilliseconds,
-                    EndMilliseconds = segment.EndMilliseconds,
-                    OriginalText = segment.Text,
-                });
-                track.Cues = track.Cues
-                    .OrderBy(cue => cue.StartMilliseconds)
-                    .ThenBy(cue => cue.EndMilliseconds)
-                    .ToList();
                 recognized++;
+                unsaved++;
             }
 
-            if (requestedLanguage is null
-                && LocalLanguageCodes.NormalizeSource(segment.Language) is { } detectedLanguage)
+            ApplyDetectedLanguage(track, requestedLanguage, segment.Language);
+            if (unsaved < LongFormCheckpointCueBatchSize)
             {
-                _project.SourceLanguageCode = detectedLanguage;
-                track.LanguageCode = detectedLanguage;
+                continue;
             }
 
-            await _workspace.SaveAsync(_project, cancellationToken);
+            await SaveTranscriptBatchAsync(track, cancellationToken);
+            unsaved = 0;
             var stepPercent = Math.Clamp(segment.EndMilliseconds * 100d / durationMilliseconds, 0, 99.5);
             await reportProgress(new JobProgressUpdate(
                 "TRANSCRIBE",
@@ -152,6 +163,182 @@ public sealed class TranscriptionJobExecutor : ILocalJobExecutor
                 $"Đã lưu checkpoint {track.Cues.Count} phân đoạn."));
         }
 
+        if (unsaved > 0)
+        {
+            await SaveTranscriptBatchAsync(track, cancellationToken);
+        }
+
+        await CompleteTranscriptAsync(track, job, recognized, reportProgress, cancellationToken);
+    }
+
+    private async Task ExecuteLongFormAsync(
+        LocalMediaReference source,
+        LocalJob job,
+        Func<JobProgressUpdate, ValueTask> reportProgress,
+        CancellationToken cancellationToken)
+    {
+        var requestedLanguage = ResolveRequestedLanguage();
+        var track = GetOrCreateWhisperTrack(job, requestedLanguage);
+        var checkpointStore = new TranscriptionChunkCheckpointStore(
+            _paths,
+            _project.ProjectId,
+            job.JobId);
+        if (job.AttemptCount <= 1)
+        {
+            BeginRecognitionRevision(track, job);
+            track.Cues.RemoveAll(cue => !cue.OriginalLocked);
+            checkpointStore.Reset();
+        }
+
+        var checkpoint = await checkpointStore.LoadAsync(cancellationToken);
+        if (!string.Equals(checkpoint.SourceSha256, source.Sha256, StringComparison.OrdinalIgnoreCase))
+        {
+            checkpoint = new TranscriptionChunkCheckpoint { SourceSha256 = source.Sha256 };
+            if (job.AttemptCount > 1)
+            {
+                track.Cues.RemoveAll(cue => !cue.OriginalLocked);
+            }
+        }
+
+        var durationMilliseconds = Math.Max(1, (long)Math.Ceiling(source.Metadata.DurationSeconds * 1000));
+        var chunks = LongFormAudioChunkPlanner.Plan(durationMilliseconds);
+        var extractor = _longFormChunkExtractor
+            ?? new FfmpegLongFormAudioChunkExtractor(_paths, _project);
+        var recognized = 0;
+        var recognitionLanguage = requestedLanguage;
+        await reportProgress(new JobProgressUpdate(
+            "EXTRACT_AUDIO",
+            100,
+            20,
+            $"Video dài được chia thành {chunks.Count} phần; audio sẽ được tạo theo nhu cầu."));
+
+        foreach (var chunk in chunks)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (checkpoint.CompletedChunks.Contains(chunk.Index))
+            {
+                continue;
+            }
+
+            var chunkPath = await extractor.ExtractAsync(
+                chunk,
+                _ => ValueTask.CompletedTask,
+                cancellationToken);
+            var unsaved = 0;
+            var highWatermark = checkpoint.HighWatermarks.GetValueOrDefault(
+                chunk.Index,
+                chunk.ExtractionStartMilliseconds);
+            try
+            {
+                await foreach (var segment in _recognizer.RecognizeAsync(
+                    chunkPath,
+                    recognitionLanguage,
+                    cancellationToken))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var globalStart = Math.Clamp(
+                        chunk.ExtractionStartMilliseconds + segment.StartMilliseconds,
+                        0,
+                        durationMilliseconds - 1);
+                    var globalEnd = Math.Clamp(
+                        chunk.ExtractionStartMilliseconds + segment.EndMilliseconds,
+                        globalStart + 1,
+                        durationMilliseconds);
+                    if (globalEnd <= highWatermark || !chunk.Owns(globalStart, globalEnd))
+                    {
+                        continue;
+                    }
+
+                    if (MergeRecognizedSegment(track, segment with
+                    {
+                        StartMilliseconds = globalStart,
+                        EndMilliseconds = globalEnd,
+                    }))
+                    {
+                        recognized++;
+                        unsaved++;
+                    }
+
+                    highWatermark = Math.Max(highWatermark, globalEnd);
+                    ApplyDetectedLanguage(track, requestedLanguage, segment.Language);
+                    recognitionLanguage ??= LocalLanguageCodes.NormalizeSource(segment.Language);
+                    if (unsaved < LongFormCheckpointCueBatchSize)
+                    {
+                        continue;
+                    }
+
+                    await SaveLongFormCheckpointAsync(
+                        track,
+                        checkpointStore,
+                        checkpoint,
+                        chunk,
+                        highWatermark,
+                        durationMilliseconds,
+                        reportProgress,
+                        cancellationToken);
+                    unsaved = 0;
+                }
+
+                await SaveLongFormCheckpointAsync(
+                    track,
+                    checkpointStore,
+                    checkpoint,
+                    chunk,
+                    highWatermark,
+                    durationMilliseconds,
+                    reportProgress,
+                    cancellationToken,
+                    completed: true);
+            }
+            finally
+            {
+                if (File.Exists(chunkPath))
+                {
+                    File.Delete(chunkPath);
+                }
+            }
+        }
+
+        await CompleteTranscriptAsync(track, job, recognized, reportProgress, cancellationToken);
+    }
+
+    private async Task SaveLongFormCheckpointAsync(
+        SubtitleDocument track,
+        TranscriptionChunkCheckpointStore checkpointStore,
+        TranscriptionChunkCheckpoint checkpoint,
+        LongFormAudioChunk chunk,
+        long highWatermark,
+        long durationMilliseconds,
+        Func<JobProgressUpdate, ValueTask> reportProgress,
+        CancellationToken cancellationToken,
+        bool completed = false)
+    {
+        await SaveTranscriptBatchAsync(track, cancellationToken);
+        checkpoint.HighWatermarks[chunk.Index] = highWatermark;
+        if (completed)
+        {
+            checkpoint.CompletedChunks.Add(chunk.Index);
+        }
+
+        await checkpointStore.SaveAsync(checkpoint, cancellationToken);
+        var completedMilliseconds = completed
+            ? chunk.OwnershipEndMilliseconds
+            : Math.Clamp(highWatermark, chunk.OwnershipStartMilliseconds, chunk.OwnershipEndMilliseconds);
+        var stepPercent = Math.Clamp(completedMilliseconds * 100d / durationMilliseconds, 0, 99.5);
+        await reportProgress(new JobProgressUpdate(
+            "TRANSCRIBE",
+            stepPercent,
+            20 + stepPercent * 0.8,
+            $"Đã lưu phần {chunk.Index + 1}; hiện có {track.Cues.Count} phân đoạn."));
+    }
+
+    private async Task CompleteTranscriptAsync(
+        SubtitleDocument track,
+        LocalJob job,
+        int recognized,
+        Func<JobProgressUpdate, ValueTask> reportProgress,
+        CancellationToken cancellationToken)
+    {
         if (track.Cues.Count == 0)
         {
             throw new LocalJobException(
@@ -160,6 +347,30 @@ public sealed class TranscriptionJobExecutor : ILocalJobExecutor
                 retryable: false);
         }
 
+        await WriteOutputAsync(track, job, cancellationToken);
+        await reportProgress(new JobProgressUpdate(
+            "TRANSCRIBE",
+            100,
+            100,
+            $"Nhận dạng hoàn tất với {track.Cues.Count} phân đoạn ({recognized} phân đoạn mới)."));
+    }
+
+    private async Task SaveTranscriptBatchAsync(
+        SubtitleDocument track,
+        CancellationToken cancellationToken)
+    {
+        track.Cues = track.Cues
+            .OrderBy(cue => cue.StartMilliseconds)
+            .ThenBy(cue => cue.EndMilliseconds)
+            .ToList();
+        await _workspace.SaveAsync(_project, cancellationToken);
+    }
+
+    private async Task WriteOutputAsync(
+        SubtitleDocument track,
+        LocalJob job,
+        CancellationToken cancellationToken)
+    {
         var relativeOutput = Path.Combine("subtitles", $"whisper-{track.TrackId:N}.srt");
         var outputPath = _paths.GetProjectPath(_project.ProjectId, relativeOutput);
         var partialPath = outputPath + ".partial";
@@ -182,11 +393,92 @@ public sealed class TranscriptionJobExecutor : ILocalJobExecutor
 
         job.Steps.Single(item => item.Code == "TRANSCRIBE").OutputRelativePath = relativeOutput;
         await _workspace.SaveAsync(_project, cancellationToken);
-        await reportProgress(new JobProgressUpdate(
-            "TRANSCRIBE",
-            100,
-            100,
-            $"Nhận dạng hoàn tất với {track.Cues.Count} phân đoạn ({recognized} phân đoạn mới)."));
+    }
+
+    private string? ResolveRequestedLanguage() =>
+        LocalLanguageCodes.NormalizeSource(_languageCode)
+        ?? LocalLanguageCodes.NormalizeSource(_project.SourceLanguageCode);
+
+    private SubtitleDocument GetOrCreateWhisperTrack(LocalJob job, string? requestedLanguage)
+    {
+        var track = job.InputSubtitleTrackId is null
+            ? SubtitleTrackResolver.GetOrCreateSourceTrack(
+                _project,
+                "WHISPER_LOCAL",
+                requestedLanguage ?? "und")
+            : SubtitleTrackResolver.ResolveJobTrack(
+                _project,
+                job,
+                "Không tìm thấy track Whisper của job.");
+        job.InputSubtitleTrackId ??= track.TrackId;
+        job.InputSubtitleTrackRevision ??= track.Revision;
+
+        if (requestedLanguage is not null)
+        {
+            _project.SourceLanguageCode = requestedLanguage;
+            track.LanguageCode = requestedLanguage;
+        }
+
+        return track;
+    }
+
+    private void BeginRecognitionRevision(SubtitleDocument track, LocalJob job)
+    {
+        if (track.Cues.Count == 0)
+        {
+            return;
+        }
+
+        SubtitleTrackResolver.MarkTrackArtifactsStale(_project, track);
+        SubtitleTrackResolver.BeginRevision(track);
+        job.InputSubtitleTrackRevision = track.Revision;
+    }
+
+    private void ApplyDetectedLanguage(
+        SubtitleDocument track,
+        string? requestedLanguage,
+        string detectedLanguage)
+    {
+        if (requestedLanguage is null
+            && LocalLanguageCodes.NormalizeSource(detectedLanguage) is { } normalized)
+        {
+            _project.SourceLanguageCode = normalized;
+            track.LanguageCode = normalized;
+        }
+    }
+
+    private static bool MergeRecognizedSegment(
+        SubtitleDocument track,
+        SpeechRecognitionSegment segment)
+    {
+        if (track.Cues.Any(cue => cue.OriginalLocked && Overlaps(cue, segment)))
+        {
+            return false;
+        }
+
+        if (track.Cues.Count == 0
+            || track.Cues[^1].EndMilliseconds <= segment.StartMilliseconds)
+        {
+            track.Cues.Add(new SubtitleCue
+            {
+                StartMilliseconds = segment.StartMilliseconds,
+                EndMilliseconds = segment.EndMilliseconds,
+                OriginalText = segment.Text,
+            });
+            return true;
+        }
+
+        track.Cues.RemoveAll(cue =>
+            !cue.OriginalLocked
+            && cue.StartMilliseconds < segment.EndMilliseconds
+            && cue.EndMilliseconds > segment.StartMilliseconds);
+        track.Cues.Add(new SubtitleCue
+        {
+            StartMilliseconds = segment.StartMilliseconds,
+            EndMilliseconds = segment.EndMilliseconds,
+            OriginalText = segment.Text,
+        });
+        return true;
     }
 
     private LocalMediaReference? FindSourceAudio() =>

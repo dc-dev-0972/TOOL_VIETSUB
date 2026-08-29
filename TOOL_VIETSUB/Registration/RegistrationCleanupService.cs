@@ -31,13 +31,26 @@ public sealed class RegistrationCleanupService(
                         .SetProperty(item => item.StatusCode, "EXPIRED")
                         .SetProperty(item => item.UpdatedAtUtc, nowUtc),
                     cancellationToken);
+            await database.PasswordResetChallenges
+                .Where(item => item.StatusCode == "PENDING" && item.ExpiresAtUtc <= nowUtc)
+                .ExecuteUpdateAsync(
+                    update => update
+                        .SetProperty(item => item.StatusCode, "EXPIRED")
+                        .SetProperty(item => item.UpdatedAtUtc, nowUtc),
+                    cancellationToken);
             var deleteBeforeUtc = nowUtc.AddDays(-7);
-            var deleted = await database.RegistrationChallenges
+            var deletedRegistrations = await database.RegistrationChallenges
                 .Where(item => item.StatusCode != "PENDING" && item.UpdatedAtUtc < deleteBeforeUtc)
                 .ExecuteDeleteAsync(cancellationToken);
-            if (deleted > 0)
+            var deletedPasswordResets = await database.PasswordResetChallenges
+                .Where(item => item.StatusCode != "PENDING" && item.UpdatedAtUtc < deleteBeforeUtc)
+                .ExecuteDeleteAsync(cancellationToken);
+            if (deletedRegistrations + deletedPasswordResets > 0)
             {
-                logger.LogInformation("Removed {Count} expired registration challenges.", deleted);
+                logger.LogInformation(
+                    "Removed {RegistrationCount} registration and {PasswordResetCount} password-reset challenges.",
+                    deletedRegistrations,
+                    deletedPasswordResets);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using TOOL_VIETSUB.Auth;
+using TOOL_VIETSUB.Cloud;
 using TOOL_VIETSUB.Contracts;
 using TOOL_VIETSUB.Data;
 using TOOL_VIETSUB.Models;
@@ -332,6 +333,7 @@ public sealed class RegistrationService(
             StatusCode = "ACTIVE",
             EmailConfirmed = true,
             LastLoginAtUtc = nowUtc,
+            PasswordChangedAtUtc = nowUtc,
             CreatedAtUtc = nowUtc,
             UpdatedAtUtc = nowUtc,
         };
@@ -366,6 +368,13 @@ public sealed class RegistrationService(
         challenge.VerifiedAtUtc = nowUtc;
         challenge.UpdatedAtUtc = nowUtc;
         AddAudit(user.UserId, "REGISTER_VERIFY", "SUCCESS", ipAddress, deviceId, nowUtc);
+
+        await new CloudCredentialAllocationService(database).SynchronizeForPlanAsync(
+            user.UserId,
+            freePlan.PlanId,
+            null,
+            "Đồng bộ API key khi kích hoạt gói FREE.",
+            cancellationToken);
 
         await database.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);

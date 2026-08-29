@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using SubVid.App.Core;
 using SubVid.App.Jobs;
@@ -484,6 +485,115 @@ public sealed class LanguagePipelineJobTests : IDisposable
         Assert.Equal(1, retrySynthesizer.SynthesizedItems);
         Assert.Equal(cues[1].CueId, Assert.Single(retrySynthesizer.Requests).CueId);
         Assert.Equal(2, project.AudioTracks.Count(track => track.Role == "VOICE_CUE"));
+    }
+
+    [Fact]
+    public async Task VoiceSynthesis_RestoresDurableCheckpointAfterProjectReload()
+    {
+        var paths = new AppPaths(_root);
+        var workspace = new ProjectWorkspaceService(paths);
+        var project = await workspace.CreateAsync(Guid.NewGuid(), "Durable voice checkpoint test");
+        project.Settings.VoiceId = "fpt:banmai";
+        project.Settings.VoicePhraseSynthesisEnabled = false;
+        var cues = new[]
+        {
+            new SubtitleCue { StartMilliseconds = 0, EndMilliseconds = 1000, OriginalText = "One", TranslatedText = "Một" },
+            new SubtitleCue { StartMilliseconds = 1200, EndMilliseconds = 2400, OriginalText = "Two", TranslatedText = "Hai" },
+        };
+        var track = new SubtitleDocument { LanguageCode = "en", Cues = cues.ToList() };
+        project.SubtitleTracks.Add(track);
+        await workspace.SaveAsync(project);
+
+        var firstExecutor = new VoiceSynthesisJobExecutor(
+            paths,
+            workspace,
+            project,
+            new FailingIncrementalSynthesizer());
+        await Assert.ThrowsAsync<LocalJobException>(() => firstExecutor.ExecuteAsync(
+            new LocalJob { Steps = [new LocalJobStep { Code = "SYNTHESIZE_VOICE" }] },
+            _ => ValueTask.CompletedTask,
+            CancellationToken.None));
+
+        var reloadedWorkspace = new ProjectWorkspaceService(paths);
+        var reloaded = await reloadedWorkspace.LoadForBackgroundAsync(project.ProjectId);
+        Assert.DoesNotContain(reloaded.AudioTracks, item => item.Role == "VOICE_CUE");
+        var retrySynthesizer = new FakeSynthesizer();
+        await new VoiceSynthesisJobExecutor(paths, reloadedWorkspace, reloaded, retrySynthesizer)
+            .ExecuteAsync(
+                new LocalJob { AttemptCount = 2, Steps = [new LocalJobStep { Code = "SYNTHESIZE_VOICE" }] },
+                _ => ValueTask.CompletedTask,
+                CancellationToken.None);
+
+        Assert.Equal(1, retrySynthesizer.SynthesizedItems);
+        Assert.Equal(cues[1].CueId, Assert.Single(retrySynthesizer.Requests).CueId);
+        Assert.Equal(2, reloaded.AudioTracks.Count(item => item.Role == "VOICE_CUE"));
+        Assert.Empty(Directory.EnumerateFiles(
+            paths.GetProjectPath(project.ProjectId, "temp"),
+            $"voice-checkpoint-{track.TrackId:N}-*.jsonl"));
+    }
+
+    [Fact]
+    public async Task VoiceSynthesis_FiveHourCachedProjectScansSixThousandCuesWithoutResynthesis()
+    {
+        const int cueCount = 6_000;
+        var paths = new AppPaths(_root);
+        var workspace = new ProjectWorkspaceService(paths);
+        var project = await workspace.CreateAsync(Guid.NewGuid(), "Five hour voice cache test");
+        project.Settings.VoicePhraseSynthesisEnabled = false;
+        project.SourceVideo = new LocalMediaReference
+        {
+            FileName = "five-hours.mp4",
+            Metadata = new MediaMetadata { DurationSeconds = 5 * 60 * 60 },
+        };
+        var track = new SubtitleDocument { LanguageCode = "vi" };
+        var sharedPath = paths.GetProjectPath(project.ProjectId, "voice", "shared-long-form.wav");
+        WriteWave(sharedPath, 16_000, seconds: 1);
+        var file = new FileInfo(sharedPath);
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            await File.ReadAllBytesAsync(sharedPath))).ToLowerInvariant();
+        for (var index = 0; index < cueCount; index++)
+        {
+            var cue = new SubtitleCue
+            {
+                StartMilliseconds = index * 3_000L,
+                EndMilliseconds = index * 3_000L + 1_000,
+                OriginalText = $"Original {index}",
+                TranslatedText = $"Câu tiếng Việt số {index}",
+            };
+            track.Cues.Add(cue);
+            project.AudioTracks.Add(new LocalMediaReference
+            {
+                CueId = cue.CueId,
+                Role = "VOICE_CUE",
+                WorkspaceRelativePath = Path.GetRelativePath(paths.GetProjectDirectory(project.ProjectId), sharedPath),
+                FileName = file.Name,
+                SizeBytes = file.Length,
+                Sha256 = hash,
+                ContentFingerprint = VoiceSynthesisJobExecutor.BuildCueFingerprint(project, cue),
+                SourceSubtitleTrackId = track.TrackId,
+                SourceSubtitleTrackRevision = track.Revision,
+                ArtifactStatus = SubtitleArtifactStatuses.Ready,
+                SourceLastWriteAtUtc = file.LastWriteTimeUtc,
+                Metadata = new MediaMetadata
+                {
+                    DurationSeconds = 1,
+                    HasAudio = true,
+                    AudioSampleRate = 16_000,
+                    AudioChannels = 1,
+                },
+            });
+        }
+        project.SubtitleTracks.Add(track);
+        var synthesizer = new FakeSynthesizer();
+        var job = new LocalJob { Steps = [new LocalJobStep { Code = "SYNTHESIZE_VOICE" }] };
+        var stopwatch = Stopwatch.StartNew();
+
+        await new VoiceSynthesisJobExecutor(paths, workspace, project, synthesizer)
+            .ExecuteAsync(job, _ => ValueTask.CompletedTask, CancellationToken.None);
+
+        Assert.Equal(0, synthesizer.SynthesizedItems);
+        Assert.Equal(cueCount, job.VoiceMetrics?.CacheHitCues);
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(10), stopwatch.Elapsed.ToString());
     }
 
     [Fact]

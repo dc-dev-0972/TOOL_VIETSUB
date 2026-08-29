@@ -11,10 +11,9 @@ namespace TOOL_VIETSUB_APP.Tests;
 [Collection("SQL Server integration")]
 public sealed class QuotaIntegrationTests
 {
-    private const string ConnectionString =
-        "Data Source=DUNGDEV;Initial Catalog=TOOL_VIETSUB;Integrated Security=True;Trust Server Certificate=True";
+    private static string ConnectionString => TestDatabase.ConnectionString;
 
-    [Fact]
+    [SqlServerFact]
     public async Task Reservation_IsIdempotentAndCommitRecordsActualUsageOnce()
     {
         var projectId = Guid.NewGuid();
@@ -125,7 +124,7 @@ public sealed class QuotaIntegrationTests
         }
     }
 
-    [Fact]
+    [SqlServerFact]
     public async Task ConcurrentReservations_CannotExceedUserQuota()
     {
         var userId = Guid.NewGuid();
@@ -178,7 +177,7 @@ public sealed class QuotaIntegrationTests
         }
     }
 
-    [Fact]
+    [SqlServerFact]
     public async Task NewReservation_ExpiresOldHeldMinutesBeforeCheckingQuota()
     {
         var userId = Guid.NewGuid();

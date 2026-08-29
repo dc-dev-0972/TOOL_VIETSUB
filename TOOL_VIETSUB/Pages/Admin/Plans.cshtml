@@ -1,0 +1,207 @@
+@page
+@using System.Globalization
+@model TOOL_VIETSUB.Pages.Admin.PlansModel
+@{
+    Layout = "_AdminLayout";
+    ViewData["Title"] = "Cấu hình gói";
+    var message = Model.SuccessMessage ?? Model.ErrorMessage;
+    var isSuccess = !string.IsNullOrWhiteSpace(Model.SuccessMessage);
+}
+
+<section class="admin-light-heading">
+    <div>
+        <span>PLAN ENTITLEMENTS</span>
+        <h1>Quản lý các gói dịch vụ</h1>
+        <p>Tạo gói mới, sửa tên và quyền lợi, thiết lập hạn mức phút, token, model và nguồn API key được phép sử dụng.</p>
+    </div>
+    <div class="admin-plan-heading-actions">
+        <a class="admin-key-vault-add is-secondary" asp-page="/Admin/Subscriptions"><svg class="admin-icon"><use href="#admin-icon-users"></use></svg><span>Cấp gói cho người dùng</span></a>
+        <button class="admin-key-vault-add" type="button" data-plan-create-open><svg class="admin-icon"><use href="#admin-icon-plus"></use></svg><span>Tạo gói mới</span></button>
+    </div>
+</section>
+
+@if (!string.IsNullOrWhiteSpace(message))
+{
+    <dialog class="admin-notification-modal" data-plan-notification>
+        <div class="admin-notification-modal__surface @(isSuccess ? "is-success" : "is-error")">
+            <span class="admin-notification-modal__icon"><svg class="admin-icon"><use href="@(isSuccess ? "#admin-icon-check" : "#admin-icon-alert")"></use></svg></span>
+            <div class="admin-notification-modal__content"><small>THÔNG BÁO HỆ THỐNG</small><h2>@(isSuccess ? "Đã lưu cấu hình" : "Không thể lưu cấu hình")</h2><p>@message</p></div>
+            <button type="button" data-plan-notification-close aria-label="Đóng"><svg class="admin-icon"><use href="#admin-icon-close"></use></svg></button>
+            <div class="admin-notification-modal__actions"><button type="button" data-plan-notification-close>Đã hiểu</button></div>
+        </div>
+    </dialog>
+}
+
+<dialog class="admin-plan-create-modal" data-plan-create-modal>
+    <form method="post" asp-page-handler="CreatePlan" class="admin-plan-create-form">
+        <header class="admin-plan-create-header">
+            <div><small>NEW SERVICE PLAN</small><h2>Tạo gói dịch vụ mới</h2><p>Mã gói chỉ được đặt một lần. Tên hiển thị và toàn bộ quyền lợi có thể sửa sau.</p></div>
+            <button type="button" data-plan-create-close aria-label="Đóng"><svg class="admin-icon"><use href="#admin-icon-close"></use></svg></button>
+        </header>
+
+        <section class="admin-plan-create-section">
+            <div class="admin-plan-create-section-title"><span>01</span><div><strong>Nhận diện gói</strong><small>Mã gói dùng nội bộ; tên và mô tả hiển thị cho admin và người dùng.</small></div></div>
+            <div class="admin-plan-create-grid">
+                <label><span>Mã gói</span><input name="planCode" maxlength="30" pattern="[A-Za-z0-9_-]+" placeholder="STANDARD" required /><small>1-30 ký tự: chữ, số, “-” hoặc “_”.</small></label>
+                <label><span>Tên gói</span><input name="displayName" maxlength="100" placeholder="Tiêu chuẩn" required /></label>
+                <label class="is-wide"><span>Mô tả</span><textarea name="description" maxlength="500" rows="2" placeholder="Mô tả ngắn để người dùng hiểu gói phù hợp với ai..."></textarea></label>
+            </div>
+        </section>
+
+        <section class="admin-plan-create-section">
+            <div class="admin-plan-create-section-title"><span>02</span><div><strong>Chọn cấu hình khởi đầu</strong><small>Sao chép gói mẫu là cách an toàn nhất để giữ đầy đủ policy Cloud và liên kết key pool.</small></div></div>
+            <label class="admin-plan-template-select"><span>Gói mẫu</span><select name="templatePlanId" data-plan-template-select><option value="">Tạo cấu hình trống</option>@foreach (var template in Model.Plans.Where(item => item.IsActive)) { <option value="@template.PlanId">Sao chép @template.DisplayName (@template.PlanCode)</option> }</select></label>
+            <p class="admin-plan-template-note" data-plan-template-note>Gói trống sẽ có 4 provider Cloud ở trạng thái tắt và chưa liên kết key pool.</p>
+        </section>
+
+        <section class="admin-plan-create-section" data-plan-template-benefits>
+            <div class="admin-plan-create-section-title"><span>03</span><div><strong>Quyền lợi ban đầu</strong><small>Các trường này chỉ áp dụng khi tạo cấu hình trống.</small></div></div>
+            <div class="admin-plan-create-grid">
+                <label><span>Phút mỗi tháng</span><input name="monthlyQuotaMinutes" type="number" min="0" max="1000000" step="1" placeholder="Ví dụ: 300" /></label>
+                <label><span>Video tối đa (phút)</span><input name="maxVideoMinutes" type="number" min="1" max="10000" step="1" placeholder="Ví dụ: 60" /></label>
+            </div>
+            <fieldset class="admin-plan-feature-picker">
+                <legend>Tính năng được phép sử dụng</legend>
+                <div class="admin-plan-feature-grid">
+                @for (var featureIndex = 0; featureIndex < Model.AvailableFeatureOptions.Count; featureIndex++)
+                {
+                    var feature = Model.AvailableFeatureOptions[featureIndex];
+                    var featureId = $"create-feature-{featureIndex}";
+                    <label class="admin-plan-feature-option" for="@featureId">
+                        <input id="@featureId" name="features" type="checkbox" value="@feature.Code" />
+                        <span class="admin-plan-feature-copy"><strong>@feature.DisplayName</strong><small>@feature.Description</small><code>@feature.Code</code></span>
+                    </label>
+                }
+                </div>
+            </fieldset>
+        </section>
+
+        <section class="admin-plan-create-section">
+            <div class="admin-plan-create-section-title"><span>04</span><div><strong>Giá bán và trạng thái</strong><small>Cấu hình thương mại không sao chép từ gói mẫu để tránh công khai nhầm mức giá.</small></div></div>
+            <div class="admin-plan-create-grid is-commercial">
+                <label><span>Giá</span><input name="priceAmount" type="number" min="0" max="1000000000000" step="0.01" value="0" required /></label>
+                <label><span>Tiền tệ</span><input name="currencyCode" maxlength="3" value="VND" required /></label>
+                <label><span>Chu kỳ (ngày)</span><input name="billingPeriodDays" type="number" min="1" max="3650" value="30" required /></label>
+                <label class="admin-plan-check"><input name="isActive" type="checkbox" value="true" checked /><span>Kích hoạt ngay</span></label>
+                <label class="admin-plan-check"><input name="isPublic" type="checkbox" value="true" /><span>Hiển thị để người dùng mua</span></label>
+            </div>
+        </section>
+
+        <footer class="admin-plan-create-actions"><button type="button" class="is-secondary" data-plan-create-close>Hủy</button><button type="submit">Tạo gói</button></footer>
+    </form>
+</dialog>
+
+<div class="admin-plan-settings-list">
+@foreach (var plan in Model.Plans)
+{
+    var canDisable = !plan.PlanCode.Equals("FREE", StringComparison.OrdinalIgnoreCase) && plan.ActiveSubscriberCount == 0;
+    <section class="admin-light-card admin-plan-settings-card @(plan.IsActive ? null : "is-disabled")">
+        <header class="admin-plan-card-header">
+            <div><span class="admin-card-icon is-violet"><svg class="admin-icon"><use href="#admin-icon-plans"></use></svg></span><div><h2>@plan.DisplayName</h2><p><code>@plan.PlanCode</code> · @(string.IsNullOrWhiteSpace(plan.Description) ? "Chưa có mô tả" : plan.Description)</p></div></div>
+            <div class="admin-plan-card-status">
+                <span class="admin-status @(plan.IsPublic && plan.IsActive ? "is-active" : "is-disabled")">@(plan.IsPublic && plan.IsActive ? "Đang công khai" : "Không công khai")</span>
+                <span class="admin-status @(plan.IsActive ? "is-active" : "is-disabled")">@(plan.IsActive ? "Đang hoạt động" : "Đã tắt")</span>
+                <span class="admin-plan-subscriber-count">@plan.ActiveSubscriberCount thuê bao</span>
+                <form method="post" asp-page-handler="SetPlanActive" data-plan-status-form>
+                    <input type="hidden" name="planId" value="@plan.PlanId" />
+                    <input type="hidden" name="isActive" value="@(!plan.IsActive ? "true" : "false")" />
+                    <button type="submit" class="@(plan.IsActive ? "is-danger" : "is-enable")" disabled="@(plan.IsActive && !canDisable ? "disabled" : null)" data-plan-status-confirm="@(plan.IsActive ? $"Tắt gói {plan.DisplayName}?" : $"Bật lại gói {plan.DisplayName}?")">@(plan.IsActive ? "Tắt gói" : "Bật gói")</button>
+                </form>
+            </div>
+        </header>
+        @if (plan.IsActive && !canDisable)
+        {
+            <div class="admin-plan-protection-note">@(plan.PlanCode.Equals("FREE", StringComparison.OrdinalIgnoreCase) ? "Gói FREE được hệ thống bảo vệ vì là quyền mặc định của tài khoản." : $"Hãy chuyển {plan.ActiveSubscriberCount} thuê bao đang hoạt động sang gói khác trước khi tắt.")</div>
+        }
+        <form method="post" asp-page-handler="SavePlan" class="admin-plan-base-form">
+            <input type="hidden" name="planId" value="@plan.PlanId" />
+            <label><span>Tên gói</span><input name="displayName" maxlength="100" value="@plan.DisplayName" required /></label>
+            <label class="is-wide"><span>Mô tả</span><textarea name="description" maxlength="500" rows="2">@plan.Description</textarea></label>
+            <label><span>Mã gói (không thể sửa)</span><input value="@plan.PlanCode" readonly aria-readonly="true" /></label>
+            <label><span>Phút mỗi tháng</span><input name="monthlyQuotaMinutes" type="number" min="0" max="1000000" step="1" value="@(plan.MonthlyQuotaMinutes?.ToString("0.##", CultureInfo.InvariantCulture))" /></label>
+            <label><span>Video tối đa (phút)</span><input name="maxVideoMinutes" type="number" min="1" max="10000" step="1" value="@(plan.MaxVideoMinutes?.ToString("0.##", CultureInfo.InvariantCulture))" /></label>
+            <label><span>Giá</span><input name="priceAmount" type="number" min="0" max="1000000000000" step="0.01" value="@(plan.PriceAmount.ToString("0.##", CultureInfo.InvariantCulture))" required /></label>
+            <label><span>Tiền tệ</span><input name="currencyCode" maxlength="3" value="@plan.CurrencyCode" required /></label>
+            <label><span>Chu kỳ (ngày)</span><input name="billingPeriodDays" type="number" min="1" max="3650" value="@plan.BillingPeriodDays" required /></label>
+            <label class="admin-plan-check"><input name="isPublic" type="checkbox" value="true" checked="@(plan.IsPublic ? "checked" : null)" /><span>Hiển thị để người dùng mua</span></label>
+            <fieldset class="admin-plan-feature-picker">
+                <legend>Tính năng được phép sử dụng</legend>
+                <p>Đánh dấu các nghiệp vụ mà người dùng thuộc gói này được quyền khởi tạo.</p>
+                <div class="admin-plan-feature-grid">
+                @{
+                    var featureOptions = Model.GetFeatureOptions(plan);
+                }
+                @for (var featureIndex = 0; featureIndex < featureOptions.Count; featureIndex++)
+                {
+                    var feature = featureOptions[featureIndex];
+                    var featureId = $"feature-{plan.PlanId:N}-{featureIndex}";
+                    var isSelected = plan.Features.Contains(feature.Code, StringComparer.OrdinalIgnoreCase);
+                    <label class="admin-plan-feature-option @(!feature.IsKnown ? "is-custom" : null)" for="@featureId">
+                        <input id="@featureId" name="features" type="checkbox" value="@feature.Code" checked="@(isSelected ? "checked" : null)" />
+                        <span class="admin-plan-feature-copy"><strong>@feature.DisplayName</strong><small>@feature.Description</small><code>@feature.Code</code></span>
+                    </label>
+                }
+                </div>
+                <small class="admin-plan-feature-note">Bỏ chọn một tính năng sẽ khiến gói không được phép tạo tác vụ tương ứng.</small>
+            </fieldset>
+            <button type="submit">Lưu cấu hình gói</button>
+        </form>
+
+        <div class="admin-plan-policy-list">
+        @foreach (var policy in plan.CloudPolicies)
+        {
+            <form method="post" asp-page-handler="SavePolicy" class="admin-plan-policy-row">
+                <input type="hidden" name="planId" value="@plan.PlanId" />
+                <input type="hidden" name="providerCode" value="@policy.ProviderCode" />
+                <div class="admin-plan-policy-name"><span class="provider-mark provider-@policy.ProviderCode">@policy.ProviderCode[..1].ToUpperInvariant()</span><div><strong>@policy.ProviderCode</strong><small>@(policy.PoolNames.Count == 0 ? "Chưa liên kết pool" : string.Join(" · ", policy.PoolNames))</small></div></div>
+                <label><span>Chế độ key</span><select name="allocationMode"><option value="SHARED" selected="@(policy.AllocationMode == "SHARED" ? "selected" : null)">Dùng chung</option><option value="DEDICATED" selected="@(policy.AllocationMode == "DEDICATED" ? "selected" : null)">Key riêng</option></select></label>
+                <label><span>Token/tháng</span><input name="monthlyTokenLimit" type="number" min="0" max="1000000000000" value="@policy.MonthlyTokenLimit" /></label>
+                <label><span>Model cho phép</span><input name="allowedModels" value="@string.Join(", ", policy.AllowedModels)" /></label>
+                <label class="admin-plan-check"><input name="allowSharedFallback" type="checkbox" value="true" checked="@(policy.AllowSharedFallback ? "checked" : null)" /><span>Cho phép pool dự phòng</span></label>
+                <label class="admin-plan-check"><input name="isActive" type="checkbox" value="true" checked="@(policy.IsActive ? "checked" : null)" /><span>Đang bật</span></label>
+                <button type="submit">Lưu policy</button>
+            </form>
+        }
+        </div>
+    </section>
+}
+</div>
+
+@section Scripts {
+<script>
+(() => {
+    const notification = document.querySelector('[data-plan-notification]');
+    if (notification instanceof HTMLDialogElement) {
+        document.querySelectorAll('[data-plan-notification-close]').forEach(button => button.addEventListener('click', () => notification.close()));
+        notification.addEventListener('click', event => { if (event.target === notification) notification.close(); });
+        requestAnimationFrame(() => notification.showModal());
+    }
+
+    const createModal = document.querySelector('[data-plan-create-modal]');
+    if (createModal instanceof HTMLDialogElement) {
+        document.querySelector('[data-plan-create-open]')?.addEventListener('click', () => createModal.showModal());
+        document.querySelectorAll('[data-plan-create-close]').forEach(button => button.addEventListener('click', () => createModal.close()));
+        createModal.addEventListener('click', event => { if (event.target === createModal) createModal.close(); });
+
+        const templateSelect = createModal.querySelector('[data-plan-template-select]');
+        const benefits = createModal.querySelector('[data-plan-template-benefits]');
+        const note = createModal.querySelector('[data-plan-template-note]');
+        const syncTemplateState = () => {
+            const cloning = templateSelect instanceof HTMLSelectElement && templateSelect.value !== '';
+            benefits?.classList.toggle('is-cloned', cloning);
+            benefits?.querySelectorAll('input').forEach(input => input.disabled = cloning);
+            if (note) note.textContent = cloning
+                ? 'Hệ thống sẽ sao chép hạn mức phút, tính năng, policy Cloud và toàn bộ liên kết key pool từ gói mẫu.'
+                : 'Gói trống sẽ có 4 provider Cloud ở trạng thái tắt và chưa liên kết key pool.';
+        };
+        templateSelect?.addEventListener('change', syncTemplateState);
+        syncTemplateState();
+    }
+
+    document.querySelectorAll('[data-plan-status-form]').forEach(form => form.addEventListener('submit', event => {
+        const button = form.querySelector('[data-plan-status-confirm]');
+        if (button && !window.confirm(button.dataset.planStatusConfirm ?? 'Xác nhận thay đổi trạng thái gói?')) event.preventDefault();
+    }));
+})();
+</script>
+}

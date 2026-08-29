@@ -1,3 +1,5 @@
+import { useCallback, useEffect, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import {
   AudioLines,
   Captions,
@@ -21,6 +23,26 @@ import { postToHost } from '../lib/host'
 import type { ProjectInfo, VideoInfo } from '../types'
 import type { AccountInfo } from '../types'
 import { IconButton } from './Ui'
+
+const projectSwitcherWidthStorageKey = 'subvid:project-switcher-width:v4'
+const defaultProjectSwitcherWidth = 180
+const minProjectSwitcherWidth = 118
+const maxProjectSwitcherWidth = 420
+
+function clampProjectSwitcherWidth(value: number) {
+  return Math.min(Math.max(Math.round(value), minProjectSwitcherWidth), maxProjectSwitcherWidth)
+}
+
+function readProjectSwitcherWidth() {
+  try {
+    const saved = Number(window.localStorage.getItem(projectSwitcherWidthStorageKey))
+    return Number.isFinite(saved)
+      ? clampProjectSwitcherWidth(saved)
+      : defaultProjectSwitcherWidth
+  } catch {
+    return defaultProjectSwitcherWidth
+  }
+}
 
 type HeaderProps = {
   video: VideoInfo | null
@@ -55,6 +77,60 @@ export function Header({
   onExportVideo,
   onNotify,
 }: HeaderProps) {
+  const [projectSwitcherWidth, setProjectSwitcherWidth] = useState(readProjectSwitcherWidth)
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(projectSwitcherWidthStorageKey, String(projectSwitcherWidth))
+    } catch {
+      // The project picker remains resizable if browser storage is unavailable.
+    }
+  }, [projectSwitcherWidth])
+
+  const beginProjectSwitcherResize = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+
+    event.preventDefault()
+    const startX = event.clientX
+    const startWidth = projectSwitcherWidth
+    document.body.classList.add('is-resizing-columns')
+
+    const handlePointerMove = (pointerEvent: PointerEvent) => {
+      setProjectSwitcherWidth(clampProjectSwitcherWidth(startWidth + pointerEvent.clientX - startX))
+    }
+
+    const finishResize = () => {
+      document.body.classList.remove('is-resizing-columns')
+      window.removeEventListener('pointermove', handlePointerMove)
+      window.removeEventListener('pointerup', finishResize)
+      window.removeEventListener('pointercancel', finishResize)
+    }
+
+    window.addEventListener('pointermove', handlePointerMove)
+    window.addEventListener('pointerup', finishResize)
+    window.addEventListener('pointercancel', finishResize)
+  }, [projectSwitcherWidth])
+
+  const resizeProjectSwitcherWithKeyboard = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 32 : 16
+    const delta = event.key === 'ArrowRight'
+      ? step
+      : event.key === 'ArrowLeft'
+        ? -step
+        : 0
+
+    if (delta === 0) return
+
+    event.preventDefault()
+    setProjectSwitcherWidth((current) => clampProjectSwitcherWidth(current + delta))
+  }, [])
+
+  const resetProjectSwitcherWidth = useCallback(() => {
+    setProjectSwitcherWidth(defaultProjectSwitcherWidth)
+  }, [])
+
+  const projectLabel = currentProject?.name ?? 'Dự án'
+
   return (
     <header className="app-header">
       <div className="title-bar">
@@ -73,7 +149,6 @@ export function Header({
         />
 
         <div className="title-status">
-          <span className="status-dot" />
           <span>{account.displayName}</span>
         </div>
 
@@ -107,16 +182,32 @@ export function Header({
       </div>
 
       <div className="navigation-bar">
-        <button
-          type="button"
-          className="nav-brand project-switcher"
-          onClick={onOpenProjects}
-          title={currentProject ? `Dự án: ${currentProject.name}` : 'Mở danh sách dự án'}
-        >
-          <span className="nav-brand__icon"><Video size={18} /></span>
-          <span>Dự án</span>
-          <FolderOpen size={13} />
-        </button>
+        <div className="project-switcher-container" style={{ width: `${projectSwitcherWidth}px` }}>
+          <button
+            type="button"
+            className="nav-brand project-switcher"
+            onClick={onOpenProjects}
+            title={currentProject ? `Dự án: ${currentProject.name}` : 'Mở danh sách dự án'}
+          >
+            <span className="nav-brand__icon"><Video size={18} /></span>
+            <span>{projectLabel}</span>
+            <FolderOpen size={13} />
+          </button>
+          <div
+            className="project-switcher-resizer"
+            role="separator"
+            aria-label="Điều chỉnh chiều rộng thông tin dự án"
+            aria-orientation="vertical"
+            aria-valuemin={minProjectSwitcherWidth}
+            aria-valuemax={maxProjectSwitcherWidth}
+            aria-valuenow={projectSwitcherWidth}
+            tabIndex={0}
+            title="Kéo để xem thêm thông tin dự án. Nhấp đúp để đặt lại."
+            onPointerDown={beginProjectSwitcherResize}
+            onKeyDown={resizeProjectSwitcherWithKeyboard}
+            onDoubleClick={resetProjectSwitcherWidth}
+          />
+        </div>
 
         <nav className="primary-nav" aria-label="Điều hướng chính">
           {navItems.map(({ id, label, icon: Icon }) => (

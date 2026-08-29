@@ -7,19 +7,20 @@ namespace TOOL_VIETSUB_APP.Jobs;
 
 public sealed class VoiceTimelineJobExecutor : ILocalJobExecutor
 {
-    private const int MaximumCueInputs = 500;
+    private const int MaximumInputsPerPartition = 500;
+    private const long TargetPartitionDurationMilliseconds = 10 * 60 * 1000;
     private readonly AppPaths _paths;
     private readonly ProjectWorkspaceService _workspace;
     private readonly ProjectManifest _project;
     private readonly string _ffmpegPath;
-    private readonly FfmpegProgressRunner _runner;
+    private readonly IFfmpegProgressRunner _runner;
 
     public VoiceTimelineJobExecutor(
         AppPaths paths,
         ProjectWorkspaceService workspace,
         ProjectManifest project,
         string? ffmpegPath = null,
-        FfmpegProgressRunner? runner = null)
+        IFfmpegProgressRunner? runner = null)
     {
         _paths = paths;
         _workspace = workspace;
@@ -35,31 +36,135 @@ public sealed class VoiceTimelineJobExecutor : ILocalJobExecutor
     {
         var source = _project.SourceVideo
             ?? throw new LocalJobException("MEDIA_SOURCE_MISSING", "Dự án chưa có video nguồn.", retryable: false);
-        var track = _project.SubtitleTracks.LastOrDefault(item => item.Cues.Count > 0)
-            ?? throw new LocalJobException("SUBTITLE_TRACK_MISSING", "Chưa có timeline phụ đề.", retryable: false);
+        SubtitleDocument track;
+        try
+        {
+            track = SubtitleTrackResolver.ResolveJobTrack(
+                _project,
+                job,
+                "Chưa có timeline phụ đề.");
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new LocalJobException(
+                "SUBTITLE_TRACK_CHANGED",
+                exception.Message,
+                retryable: false);
+        }
         var voiceByCue = _project.AudioTracks
-            .Where(item => item.Role == "VOICE_CUE" && item.CueId.HasValue)
+            .Where(item => item.Role == "VOICE_CUE"
+                && item.CueId.HasValue
+                && SubtitleTrackResolver.ArtifactMatches(item, track))
             .GroupBy(item => item.CueId!.Value)
             .ToDictionary(group => group.Key, group => group.Last());
-        var inputs = track.Cues
-            .Where(cue => voiceByCue.ContainsKey(cue.CueId))
-            .Select(cue => new CueInput(cue, voiceByCue[cue.CueId]))
+        var orderedCues = track.Cues
+            .OrderBy(cue => cue.StartMilliseconds)
+            .ThenBy(cue => cue.EndMilliseconds)
+            .ToArray();
+        var cueById = orderedCues.ToDictionary(cue => cue.CueId);
+        var phrasePlans = VoicePhrasePlanner.Plan(
+            _project,
+            orderedCues,
+            _project.Settings.VoicePhraseGapMilliseconds,
+            _project.Settings.VoicePhraseMaximumDurationSeconds);
+        var currentPhrases = phrasePlans
+            .Where(phrase => phrase.Cues.Count > 1)
+            .ToDictionary(phrase => phrase.PhraseId, StringComparer.Ordinal);
+        var phraseInputs = (_project.Settings.VoicePhraseSynthesisEnabled
+                ? _project.AudioTracks
+                : [])
+            .Where(item => item.Role == "VOICE_PHRASE"
+                && SubtitleTrackResolver.ArtifactMatches(item, track)
+                && item.VoicePhraseId is { } phraseId
+                && currentPhrases.TryGetValue(phraseId, out var phrase)
+                && item.CueIds.SequenceEqual(phrase.Cues.Select(cue => cue.CueId))
+                && string.Equals(
+                    item.ContentFingerprint,
+                    VoiceSynthesisJobExecutor.BuildPhraseFingerprint(_project, phrase),
+                    StringComparison.Ordinal))
+            .GroupBy(item => item.VoicePhraseId!, StringComparer.Ordinal)
+            .Select(group => group.Last())
+            .Select(media => new
+            {
+                Cues = media.CueIds.Select(cueId => cueById[cueId])
+                    .OrderBy(cue => cue.StartMilliseconds)
+                    .ToArray(),
+                Media = media,
+                PhraseId = media.VoicePhraseId,
+            })
+            .ToArray();
+        var phraseCoveredCueIds = phraseInputs
+            .SelectMany(input => input.Cues)
+            .Select(cue => cue.CueId)
+            .ToHashSet();
+        var phrasePlannedCueIds = _project.Settings.VoicePhraseSynthesisEnabled
+            ? currentPhrases
+                .SelectMany(item => item.Value.Cues)
+                .Select(cue => cue.CueId)
+                .ToHashSet()
+            : [];
+        var rawInputs = phraseInputs
+            .Select(input => new RawCueInput(input.Cues, input.Media, input.PhraseId))
+            .Concat(orderedCues
+                .Where(cue => !phraseCoveredCueIds.Contains(cue.CueId)
+                    && !phrasePlannedCueIds.Contains(cue.CueId)
+                    && voiceByCue.ContainsKey(cue.CueId))
+                .Select(cue => new RawCueInput(
+                    [cue],
+                    voiceByCue[cue.CueId],
+                    null)))
+            .OrderBy(input => input.Cues[0].StartMilliseconds)
+            .ThenBy(input => input.Cues[^1].EndMilliseconds)
+            .ToArray();
+        var inputs = rawInputs
+            .Select((input, index) => new CueInput(
+                input.Cues,
+                input.Media,
+                index + 1 < rawInputs.Length
+                    ? rawInputs[index + 1].Cues[0].StartMilliseconds
+                    : null,
+                input.PhraseId))
             .ToArray();
         if (inputs.Length == 0)
         {
             throw new LocalJobException("VOICE_CUES_MISSING", "Chưa có giọng Việt theo từng phân đoạn.", retryable: false);
         }
 
-        if (inputs.Length > MaximumCueInputs)
+        job.VoiceMetrics ??= new VoiceSynthesisJobMetrics
         {
-            throw new LocalJobException(
-                "VOICE_TIMELINE_TOO_MANY_CUES",
-                $"Bản hiện tại hỗ trợ tối đa {MaximumCueInputs} đoạn giọng trong một lần đồng bộ.",
-                retryable: false);
-        }
+            TotalCues = inputs.Sum(input => input.Cues.Count),
+        };
 
-        var arguments = new List<string> { "-y", "-v", "error" };
-        var filters = new List<string>(inputs.Length + 1);
+        var projectDirectory = _paths.GetProjectDirectory(_project.ProjectId);
+        var preparedInputs = new List<PreparedCueInput>(inputs.Length);
+        var maximumTempo = VoiceTimelineFitPolicy.NormalizeMaximumTempo(
+            _project.Settings.VoiceTimelineMaximumTempo);
+        var preferredTempo = VoiceTimelineFitPolicy.NormalizePreferredTempo(
+            _project.Settings.VoiceTimelinePreferredTempo,
+            maximumTempo);
+        var projectDuration = Math.Max(0.1, source.Metadata.DurationSeconds);
+        var projectDurationMilliseconds = (long)Math.Round(projectDuration * 1_000);
+        var estimatedPcmBytes = (long)Math.Ceiling(projectDuration * 48_000 * 2 * sizeof(short));
+        var estimatedTimelineBytes = checked(estimatedPcmBytes * 2 + 512L * 1024 * 1024);
+        DiskSpaceGuard.EnsureAvailable(
+            _paths.GetProjectDirectory(_project.ProjectId),
+            estimatedTimelineBytes,
+            "dựng timeline giọng Việt");
+        var maximumBorrowMilliseconds = Math.Clamp(
+            _project.Settings.VoiceTimelineMaximumBorrowMilliseconds,
+            0,
+            2_000);
+        var minimumGapMilliseconds = Math.Clamp(
+            _project.Settings.VoiceTimelineMinimumGapMilliseconds,
+            0,
+            500);
+        var reviewRequiredCount = 0;
+        var invalidDurationCount = 0;
+        await reportProgress(new JobProgressUpdate(
+            "SYNC_VOICE",
+            0,
+            0,
+            "Đang kiểm tra thời lượng từng câu trước khi khớp timeline."));
         for (var index = 0; index < inputs.Length; index++)
         {
             var input = inputs[index];
@@ -84,55 +189,137 @@ public sealed class VoiceTimelineJobExecutor : ILocalJobExecutor
                     "Ná»™i dung file giá»ng Viá»‡t Ä‘Ã£ bá»‹ thay Ä‘á»•i.");
             }
 
-            arguments.AddRange(["-i", path]);
-            var targetDuration = Math.Max(0.1, (input.Cue.EndMilliseconds - input.Cue.StartMilliseconds) / 1000d);
-            var sourceDuration = Math.Max(0.01, input.Media.Metadata.DurationSeconds);
-            var tempo = BuildAtempo(sourceDuration / targetDuration);
-            var delay = Math.Max(0, input.Cue.StartMilliseconds);
-            filters.Add(FormattableString.Invariant(
-                $"[{index}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,{tempo},apad,atrim=0:{targetDuration:0.######},adelay={delay}:all=1[v{index}]")
-                .Replace(",,", ",", StringComparison.Ordinal));
+            var inputStartMilliseconds = input.Cues[0].StartMilliseconds;
+            var inputEndMilliseconds = input.Cues[^1].EndMilliseconds;
+            var targetDuration = (inputEndMilliseconds - inputStartMilliseconds) / 1000d;
+            var activity = _project.Settings.VoiceTrimSilenceEnabled
+                ? VoiceActivityAnalyzer.Analyze(path, input.Media.Metadata.DurationSeconds)
+                : VoiceActivityAnalysis.UseWholeFile(input.Media.Metadata.DurationSeconds);
+            var nextBoundary = input.NextStartMilliseconds ?? projectDurationMilliseconds;
+            var maximumExtendedEnd = inputEndMilliseconds + maximumBorrowMilliseconds;
+            var safeEnd = Math.Min(maximumExtendedEnd, nextBoundary - minimumGapMilliseconds);
+            safeEnd = Math.Clamp(
+                Math.Max(inputEndMilliseconds, safeEnd),
+                inputEndMilliseconds,
+                Math.Max(inputEndMilliseconds, projectDurationMilliseconds));
+            var borrowedGap = Math.Max(0, safeEnd - inputEndMilliseconds) / 1000d;
+            var effectiveWindow = Math.Max(
+                targetDuration,
+                (safeEnd - inputStartMilliseconds) / 1000d);
+            var timing = VoiceTimelineFitPolicy.Analyze(new VoiceTimelineFitInput(
+                activity.RawDurationSeconds,
+                activity.PlayableDurationSeconds,
+                targetDuration,
+                effectiveWindow,
+                input.Cues.Sum(cue => cue.TranslatedText.Trim().Length),
+                maximumTempo,
+                preferredTempo,
+                activity.LeadingSilenceSeconds,
+                activity.TrailingSilenceSeconds,
+                activity.TrimStartSeconds,
+                activity.TrimEndSeconds,
+                borrowedGap,
+                Math.Clamp(_project.Settings.VoiceSpeed, -3, 3),
+                input.PhraseId));
+            foreach (var cue in input.Cues)
+            {
+                cue.VoiceTiming = timing with { };
+            }
+            if (timing.Status == VoiceTimingStatuses.ReviewRequired)
+            {
+                reviewRequiredCount += input.Cues.Count;
+            }
+            else if (timing.Status == VoiceTimingStatuses.Invalid)
+            {
+                invalidDurationCount += input.Cues.Count;
+            }
+
+            var filterChain = new List<string>();
+            if (activity.IsReliable
+                && (activity.TrimStartSeconds > 0.001
+                    || activity.TrimEndSeconds < activity.RawDurationSeconds - 0.001))
+            {
+                filterChain.Add(FormattableString.Invariant(
+                    $"atrim=start={activity.TrimStartSeconds:0.######}:end={activity.TrimEndSeconds:0.######}"));
+                filterChain.Add("asetpts=PTS-STARTPTS");
+            }
+
+            filterChain.Add("aresample=48000");
+            filterChain.Add("aformat=sample_fmts=fltp:channel_layouts=stereo");
+            if (timing.AppliedTempo is > 1)
+            {
+                filterChain.Add(BuildAtempo(timing.AppliedTempo.Value));
+            }
+
+            filterChain.Add("apad");
+            filterChain.Add(FormattableString.Invariant(
+                $"atrim=0:{Math.Max(0.01, timing.RenderDurationSeconds):0.######}"));
+            preparedInputs.Add(new PreparedCueInput(
+                input,
+                Path.GetRelativePath(projectDirectory, path),
+                filterChain));
         }
 
-        var labels = string.Concat(Enumerable.Range(0, inputs.Length).Select(index => $"[v{index}]"));
-        var projectDuration = Math.Max(0.1, source.Metadata.DurationSeconds);
-        filters.Add(FormattableString.Invariant(
-            $"{labels}amix=inputs={inputs.Length}:duration=longest:normalize=0,alimiter=limit=0.95,apad,atrim=0:{projectDuration:0.######}[voice]") );
-        var filterScript = _paths.GetProjectPath(_project.ProjectId, "temp", $"voice-filter-{job.JobId:N}.txt");
-        var partialPath = _paths.GetProjectPath(_project.ProjectId, "temp", $"voice-timeline-{job.JobId:N}.partial.wav");
-        var relativeOutput = Path.Combine("voice", "voice-timeline.wav");
+        await _workspace.SaveAsync(_project, cancellationToken);
+        if (invalidDurationCount > 0)
+        {
+            throw new LocalJobException(
+                "VOICE_DURATION_INVALID",
+                $"Có {invalidDurationCount} câu có thời lượng WAV hoặc phụ đề không hợp lệ. Hãy kiểm tra timeline trước khi thử lại.",
+                retryable: false);
+        }
+
+        if (job.VoiceMetrics is not null)
+        {
+            job.VoiceMetrics.TimingWarningCues = reviewRequiredCount;
+        }
+
+        var relativePartialPath = Path.Combine("temp", $"voice-timeline-{job.JobId:N}.partial.wav");
+        var partialPath = _paths.GetProjectPath(_project.ProjectId, relativePartialPath);
+        var timelineMediaId = Guid.NewGuid();
+        var relativeOutput = Path.Combine(
+            "voice",
+            track.TrackId.ToString("N"),
+            $"revision-{track.Revision}",
+            $"voice-timeline-{timelineMediaId:N}.wav");
         var outputPath = _paths.GetProjectPath(_project.ProjectId, relativeOutput);
+        Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+        var partialValidated = false;
         try
         {
-            await File.WriteAllTextAsync(filterScript, string.Join(";", filters), cancellationToken);
-            arguments.AddRange([
-                "-/filter_complex", filterScript,
-                "-map", "[voice]",
-                "-ar", "48000",
-                "-ac", "2",
-                "-c:a", "pcm_s16le",
-                partialPath,
-            ]);
-            await reportProgress(new JobProgressUpdate("SYNC_VOICE", 0, 0, "Đang khớp giọng Việt với timeline."));
-            await _runner.RunAsync(
-                _ffmpegPath,
-                arguments,
-                projectDuration,
-                progress => reportProgress(new JobProgressUpdate("SYNC_VOICE", progress, progress)),
+            await reportProgress(new JobProgressUpdate("SYNC_VOICE", 0, 0, "Đang khớp giọng Việt với timeline ở tốc độ an toàn."));
+            await RenderPartitionedTimelineAsync(
+                preparedInputs,
+                projectDurationMilliseconds,
+                job.JobId,
+                relativePartialPath,
+                reportProgress,
                 cancellationToken);
             _ = WaveFileMetadata.Read(partialPath);
-            File.Move(partialPath, outputPath, overwrite: true);
+            partialValidated = true;
+            await JobFileOperations.MoveWithRetryAsync(
+                partialPath,
+                outputPath,
+                overwrite: false,
+                cancellationToken);
             var file = new FileInfo(outputPath);
             var hash = await CalculateHashAsync(outputPath, cancellationToken);
-            _project.AudioTracks.RemoveAll(item => item.Role == "VOICE_TIMELINE");
+            _project.AudioTracks.RemoveAll(item =>
+                item.Role == "VOICE_TIMELINE"
+                && item.SourceSubtitleTrackId == track.TrackId);
             _project.AudioTracks.Add(new LocalMediaReference
             {
+                MediaId = timelineMediaId,
                 Role = "VOICE_TIMELINE",
                 ImportMode = "GENERATED",
                 WorkspaceRelativePath = relativeOutput,
                 FileName = file.Name,
                 SizeBytes = file.Length,
                 Sha256 = hash,
+                IsStale = false,
+                SourceSubtitleTrackId = track.TrackId,
+                SourceSubtitleTrackRevision = track.Revision,
+                ArtifactStatus = SubtitleArtifactStatuses.Ready,
                 SourceLastWriteAtUtc = file.LastWriteTimeUtc,
                 Metadata = new MediaMetadata
                 {
@@ -150,30 +337,210 @@ public sealed class VoiceTimelineJobExecutor : ILocalJobExecutor
         }
         finally
         {
-            if (File.Exists(filterScript)) File.Delete(filterScript);
-            if (File.Exists(partialPath)) File.Delete(partialPath);
+            // Preserve a technically valid render if publishing failed so support
+            // can recover it. Invalid/incomplete files are always best-effort cleanup.
+            if (!partialValidated)
+            {
+                await JobFileOperations.TryDeleteAsync(
+                    partialPath,
+                    _paths,
+                    _project.ProjectId,
+                    job.JobId,
+                    "cleanup-invalid-voice-partial");
+            }
         }
+    }
+
+    private async Task RenderPartitionedTimelineAsync(
+        IReadOnlyList<PreparedCueInput> inputs,
+        long projectDurationMilliseconds,
+        Guid jobId,
+        string relativeFinalPath,
+        Func<JobProgressUpdate, ValueTask> reportProgress,
+        CancellationToken cancellationToken)
+    {
+        var partitions = BuildPartitions(inputs, projectDurationMilliseconds);
+        var stemPaths = new List<string>(partitions.Count);
+        var renderCompleted = false;
+        try
+        {
+            for (var partitionIndex = 0; partitionIndex < partitions.Count; partitionIndex++)
+            {
+                var partition = partitions[partitionIndex];
+                var isOnlyPartition = partitions.Count == 1;
+                var relativeFilterScript = Path.Combine(
+                    "temp",
+                    isOnlyPartition
+                        ? $"voice-filter-{jobId:N}.txt"
+                        : $"voice-filter-{jobId:N}-{partitionIndex:D4}.txt");
+                var relativeStemPath = isOnlyPartition
+                    ? relativeFinalPath
+                    : Path.Combine("temp", $"voice-stem-{jobId:N}-{partitionIndex:D4}.wav");
+                var filterScript = _paths.GetProjectPath(_project.ProjectId, relativeFilterScript);
+                var stemPath = _paths.GetProjectPath(_project.ProjectId, relativeStemPath);
+                stemPaths.Add(stemPath);
+                var partitionDuration = Math.Max(
+                    0.01,
+                    (partition.EndMilliseconds - partition.StartMilliseconds) / 1000d);
+                if (!isOnlyPartition && IsReusableStem(stemPath, partitionDuration))
+                {
+                    await reportProgress(new JobProgressUpdate(
+                        "SYNC_VOICE",
+                        (partitionIndex + 1d) * 100d / partitions.Count,
+                        (partitionIndex + 1d) * 100d / partitions.Count,
+                        $"Đã dùng lại phần giọng {partitionIndex + 1}/{partitions.Count} từ checkpoint.",
+                        ManifestOnly: true,
+                        MinimumPersistenceInterval: TimeSpan.FromSeconds(5)));
+                    continue;
+                }
+                try
+                {
+                    var arguments = new List<string> { "-y", "-v", "error" };
+                    var filters = new List<string>(partition.Inputs.Count + 1);
+                    for (var inputIndex = 0; inputIndex < partition.Inputs.Count; inputIndex++)
+                    {
+                        var input = partition.Inputs[inputIndex];
+                        arguments.AddRange(["-i", input.RelativePath]);
+                        var delay = Math.Max(
+                            0,
+                            input.Input.Cues[0].StartMilliseconds - partition.StartMilliseconds);
+                        filters.Add(FormattableString.Invariant(
+                            $"[{inputIndex}:a]{string.Join(',', input.FilterChain)},adelay={delay}:all=1[v{inputIndex}]"));
+                    }
+
+                    var labels = string.Concat(Enumerable.Range(0, partition.Inputs.Count).Select(index => $"[v{index}]"));
+                    filters.Add(FormattableString.Invariant(
+                        $"{labels}amix=inputs={partition.Inputs.Count}:duration=longest:normalize=0,alimiter=limit=0.95,apad,atrim=0:{partitionDuration:0.######}[voice]"));
+                    await File.WriteAllTextAsync(filterScript, string.Join(";", filters), cancellationToken);
+                    arguments.AddRange([
+                        "-/filter_complex", relativeFilterScript,
+                        "-map", "[voice]",
+                        "-ar", "48000",
+                        "-ac", "2",
+                        "-c:a", "pcm_s16le",
+                        relativeStemPath,
+                    ]);
+                    await _runner.RunAsync(
+                        _ffmpegPath,
+                        arguments,
+                        partitionDuration,
+                        progress => reportProgress(new JobProgressUpdate(
+                            "SYNC_VOICE",
+                            (partitionIndex + progress / 100d) * 100d / partitions.Count,
+                            (partitionIndex + progress / 100d) * 100d / partitions.Count,
+                            partitions.Count > 1
+                                ? $"Đang dựng phần giọng {partitionIndex + 1}/{partitions.Count}."
+                                : null)),
+                        cancellationToken,
+                        workingDirectory: _paths.GetProjectDirectory(_project.ProjectId));
+                    _ = WaveFileMetadata.Read(stemPath);
+                }
+                finally
+                {
+                    await JobFileOperations.TryDeleteAsync(
+                        filterScript,
+                        _paths,
+                        _project.ProjectId,
+                        jobId,
+                        "cleanup-voice-filter-script");
+                }
+            }
+
+            if (partitions.Count > 1)
+            {
+                await WavePcmConcatenator.ConcatenateAsync(
+                    stemPaths,
+                    _paths.GetProjectPath(_project.ProjectId, relativeFinalPath),
+                    cancellationToken);
+            }
+            renderCompleted = true;
+        }
+        finally
+        {
+            if (partitions.Count > 1 && renderCompleted)
+            {
+                foreach (var stemPath in stemPaths)
+                {
+                    await JobFileOperations.TryDeleteAsync(
+                        stemPath,
+                        _paths,
+                        _project.ProjectId,
+                        jobId,
+                        "cleanup-voice-stem");
+                }
+            }
+        }
+    }
+
+    private static bool IsReusableStem(string path, double expectedDurationSeconds)
+    {
+        try
+        {
+            if (!File.Exists(path) || new FileInfo(path).Length <= 44)
+            {
+                return false;
+            }
+
+            var metadata = WaveFileMetadata.Read(path);
+            return metadata.SampleRate == 48_000
+                && metadata.Channels == 2
+                && Math.Abs(metadata.DurationSeconds - expectedDurationSeconds) <= 0.1;
+        }
+        catch (Exception exception) when (
+            exception is IOException
+                or UnauthorizedAccessException
+                or InvalidDataException
+                or LocalJobException)
+        {
+            return false;
+        }
+    }
+
+    private static IReadOnlyList<VoiceTimelinePartition> BuildPartitions(
+        IReadOnlyList<PreparedCueInput> inputs,
+        long projectDurationMilliseconds)
+    {
+        var partitions = new List<VoiceTimelinePartition>();
+        var startIndex = 0;
+        var partitionStart = 0L;
+        for (var index = 1; index < inputs.Count; index++)
+        {
+            var nextStart = inputs[index].Input.Cues[0].StartMilliseconds;
+            var inputLimitReached = index - startIndex >= MaximumInputsPerPartition;
+            var durationLimitReached = nextStart - partitionStart >= TargetPartitionDurationMilliseconds;
+            if (!inputLimitReached && !durationLimitReached)
+            {
+                continue;
+            }
+
+            partitions.Add(new VoiceTimelinePartition(
+                partitionStart,
+                nextStart,
+                inputs.Skip(startIndex).Take(index - startIndex).ToArray()));
+            partitionStart = nextStart;
+            startIndex = index;
+        }
+
+        partitions.Add(new VoiceTimelinePartition(
+            partitionStart,
+            Math.Max(partitionStart + 1, projectDurationMilliseconds),
+            inputs.Skip(startIndex).ToArray()));
+        return partitions;
     }
 
     public static string BuildAtempo(double factor)
     {
-        var stages = new List<double>();
-        var remaining = Math.Clamp(factor, 0.0625, 16);
-        while (remaining > 2)
+        if (!double.IsFinite(factor)
+            || factor < 1
+            || factor > VoiceTimelineFitPolicy.MaximumMaximumAutomaticTempo + 0.000001)
         {
-            stages.Add(2);
-            remaining /= 2;
+            throw new ArgumentOutOfRangeException(
+                nameof(factor),
+                factor,
+                $"Tốc độ khớp timeline phải nằm trong khoảng 1.0x đến {VoiceTimelineFitPolicy.MaximumMaximumAutomaticTempo:0.##}x.");
         }
 
-        while (remaining < 0.5)
-        {
-            stages.Add(0.5);
-            remaining /= 0.5;
-        }
-
-        stages.Add(remaining);
-        return string.Join(',', stages.Select(value =>
-            "atempo=" + value.ToString("0.######", CultureInfo.InvariantCulture)));
+        return "atempo=" + factor.ToString("0.######", CultureInfo.InvariantCulture);
     }
 
     private static async Task<string> CalculateHashAsync(string path, CancellationToken cancellationToken)
@@ -182,5 +549,24 @@ public sealed class VoiceTimelineJobExecutor : ILocalJobExecutor
         return Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken)).ToLowerInvariant();
     }
 
-    private sealed record CueInput(SubtitleCue Cue, LocalMediaReference Media);
+    private sealed record RawCueInput(
+        IReadOnlyList<SubtitleCue> Cues,
+        LocalMediaReference Media,
+        string? PhraseId);
+
+    private sealed record CueInput(
+        IReadOnlyList<SubtitleCue> Cues,
+        LocalMediaReference Media,
+        long? NextStartMilliseconds,
+        string? PhraseId);
+
+    private sealed record PreparedCueInput(
+        CueInput Input,
+        string RelativePath,
+        IReadOnlyList<string> FilterChain);
+
+    private sealed record VoiceTimelinePartition(
+        long StartMilliseconds,
+        long EndMilliseconds,
+        IReadOnlyList<PreparedCueInput> Inputs);
 }

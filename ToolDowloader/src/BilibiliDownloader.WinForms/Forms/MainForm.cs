@@ -193,6 +193,7 @@ public partial class MainForm : Form
                 Title = _currentVideo.Title,
                 Author = _currentVideo.Author,
                 ThumbnailUrl = _currentVideo.ThumbnailUrl,
+                Duration = _currentVideo.Duration,
                 Stream = _qualitySelector.SelectedStream,
                 OutputDirectory = _outputFolderTextBox.Text,
                 Format = "MP4"

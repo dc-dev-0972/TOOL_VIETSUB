@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import type {
   LocalJobInfo,
+  OcrRegion,
   SubtitleRemovalSettings,
   SubtitleStyleSettings,
   TranslationSettingsInfo,
@@ -35,6 +36,8 @@ import { SectionCard, SegmentTab, SelectField, Toggle } from './Ui'
 type SettingsPanelProps = {
   sourceLanguageCode: string
   ocrLanguageCode: string
+  ocrRegion: OcrRegion
+  ocrProcessingProfile: string
   translationSettings: TranslationSettingsInfo
   subtitleCount: number
   subtitleRemoval: SubtitleRemovalSettings
@@ -47,7 +50,11 @@ type SettingsPanelProps = {
   pipelineJob: LocalJobInfo | null
   modelDownloadPercent: number | null
   jobBusy: boolean
-  onLanguageSettingsChange: (sourceLanguageCode: string, ocrLanguageCode: string) => void
+  onLanguageSettingsChange: (
+    sourceLanguageCode: string,
+    ocrLanguageCode: string,
+    ocrProcessingProfile: string,
+  ) => void
   onTranslationSettingsChange: (
     settings: TranslationSettingsInfo,
     apiKey?: string,
@@ -58,6 +65,7 @@ type SettingsPanelProps = {
   onPrepareAudio: () => void
   onTranscribe: () => void
   onOcr: () => void
+  onSelectOcrRegion: () => void
   onPauseJob: (jobId: string) => void
   onResumeJob: (jobId: string) => void
   onRetryJob: (jobId: string) => void
@@ -71,6 +79,8 @@ const formatTokenCount = (value: number) => new Intl.NumberFormat('vi-VN').forma
 export function SettingsPanel({
   sourceLanguageCode,
   ocrLanguageCode,
+  ocrRegion,
+  ocrProcessingProfile,
   translationSettings,
   subtitleCount,
   subtitleRemoval,
@@ -90,6 +100,7 @@ export function SettingsPanel({
   onPrepareAudio,
   onTranscribe,
   onOcr,
+  onSelectOcrRegion,
   onPauseJob,
   onResumeJob,
   onRetryJob,
@@ -100,7 +111,6 @@ export function SettingsPanel({
   const [translationCollapsed, setTranslationCollapsed] = useState(false)
   const [removalCollapsed, setRemovalCollapsed] = useState(false)
   const [styleCollapsed, setStyleCollapsed] = useState(false)
-  const [ocrEnabled, setOcrEnabled] = useState(false)
   const jobs = [pipelineJob, ocrJob, transcriptionJob, audioJob]
     .filter((job): job is LocalJobInfo => job !== null)
     .filter((job, index, items) => items.findIndex((item) => item.jobId === job.jobId) === index)
@@ -119,10 +129,11 @@ export function SettingsPanel({
   }
 
   const removeRemovalRegion = (regionId: string) => {
-    if (jobBusy || removalRegions.length <= 1) return
+    if (jobBusy) return
+    const nextRegions = removalRegions.filter((region) => region.id !== regionId)
     onSubtitleRemovalChange(withSubtitleRemovalRegions(
-      subtitleRemoval,
-      removalRegions.filter((region) => region.id !== regionId),
+      { ...subtitleRemoval, enabled: nextRegions.length > 0 && subtitleRemoval.enabled },
+      nextRegions,
     ))
   }
 
@@ -144,6 +155,9 @@ export function SettingsPanel({
     }
     if (displayJob.status === 'paused') return 'Đã tạm dừng'
     if (displayJob.status === 'interrupted') return 'Bị gián đoạn'
+    if (displayJob.status === 'failed' && displayJob.errorCode === 'VOICE_TIMING_REVIEW_REQUIRED') {
+      return 'Cần kiểm duyệt thời lượng'
+    }
     if (displayJob.status === 'failed') return 'Xử lý thất bại'
     if (displayJob.status === 'cancelled') return 'Đã hủy công việc'
     if (displayJob.status === 'pending') return 'Đang chờ xử lý'
@@ -180,7 +194,11 @@ export function SettingsPanel({
             value={sourceLanguageCode}
             disabled={jobBusy}
             helper="Chọn tiếng Trung để Whisper, OCR và bộ dịch dùng đúng model"
-            onChange={(event) => onLanguageSettingsChange(event.target.value, ocrLanguageCode)}
+            onChange={(event) => onLanguageSettingsChange(
+              event.target.value,
+              ocrLanguageCode,
+              ocrProcessingProfile,
+            )}
           >
             {!['auto', 'zh', 'en'].includes(sourceLanguageCode) ? (
               <option value={sourceLanguageCode}>Đã phát hiện: {sourceLanguageCode} · Chưa hỗ trợ dịch</option>
@@ -198,24 +216,54 @@ export function SettingsPanel({
             <option value="balanced">Whisper Base · Khuyến nghị</option>
           </SelectField>
 
-          <Toggle
-            checked={ocrEnabled}
-            label="Hiện vùng OCR"
-            description="Dùng khi video có phụ đề cứng"
-            icon={<ScanLine size={17} />}
-            onChange={setOcrEnabled}
-          />
+          <div className="ocr-region-setting">
+            <div>
+              <span><ScanLine size={16} /> VÙNG QUÉT OCR</span>
+              <strong>
+                X {Math.round(ocrRegion.x * 100)}% · Y {Math.round(ocrRegion.y * 100)}% ·{' '}
+                {Math.round(ocrRegion.width * 100)}% × {Math.round(ocrRegion.height * 100)}%
+              </strong>
+              <small>Chỉ vùng nằm trong khung này được gửi vào PaddleOCR.</small>
+            </div>
+            <button
+              type="button"
+              disabled={!canRunOcr || jobBusy}
+              onClick={onSelectOcrRegion}
+            >
+              Chọn trên video
+            </button>
+          </div>
 
           <SelectField
             label="NGÔN NGỮ OCR"
             value={ocrLanguageCode}
             disabled={jobBusy}
             helper="Tự động sẽ dùng ngôn ngữ gốc đã chọn ở trên"
-            onChange={(event) => onLanguageSettingsChange(sourceLanguageCode, event.target.value)}
+            onChange={(event) => onLanguageSettingsChange(
+              sourceLanguageCode,
+              event.target.value,
+              ocrProcessingProfile,
+            )}
           >
             <option value="auto">Theo ngôn ngữ gốc</option>
             <option value="zh">Tiếng Trung · PaddleOCR V5</option>
             <option value="en">Tiếng Anh · PaddleOCR V5</option>
+          </SelectField>
+
+          <SelectField
+            label="TỐC ĐỘ OCR"
+            value={ocrProcessingProfile}
+            disabled={jobBusy}
+            helper="Chỉ gọi PaddleOCR khi nội dung chữ thay đổi; chế độ chính xác quét mốc thời gian dày hơn."
+            onChange={(event) => onLanguageSettingsChange(
+              sourceLanguageCode,
+              ocrLanguageCode,
+              event.target.value,
+            )}
+          >
+            <option value="FAST">Nhanh · Video dài</option>
+            <option value="BALANCED">Cân bằng · Khuyến nghị</option>
+            <option value="ACCURATE">Chính xác · Phụ đề ngắn</option>
           </SelectField>
         </SectionCard>
 
@@ -277,7 +325,15 @@ export function SettingsPanel({
             label="Che phụ đề Trung đã dính vào video"
             description="Áp dụng trên preview và khi xuất; video nguồn không bị thay đổi"
             icon={<Eraser size={17} />}
-            onChange={(enabled) => onSubtitleRemovalChange({ ...subtitleRemoval, enabled })}
+            onChange={(enabled) => {
+              const regions = getSubtitleRemovalRegions(subtitleRemoval)
+              onSubtitleRemovalChange(withSubtitleRemovalRegions(
+                { ...subtitleRemoval, enabled },
+                enabled && regions.length === 0
+                  ? [createSubtitleRemovalRegion(0)]
+                  : regions,
+              ))
+            }}
           />
 
           <SelectField
@@ -351,8 +407,8 @@ export function SettingsPanel({
                   <button
                     type="button"
                     aria-label={`Xóa vùng che ${index + 1}`}
-                    title={removalRegions.length <= 1 ? 'Cần giữ lại ít nhất một vùng' : `Xóa vùng che ${index + 1}`}
-                    disabled={jobBusy || removalRegions.length <= 1}
+                    title={`Xóa vùng che ${index + 1}`}
+                    disabled={jobBusy}
                     onClick={() => removeRemovalRegion(region.id)}
                   >
                     <Trash2 size={13} />
@@ -399,6 +455,9 @@ export function SettingsPanel({
                   ? `${displayJob.errorCode} · ${displayJob.errorMessage ?? 'Không có mô tả lỗi'}`
                   : `${Math.round(displayJob.progressPercent)}% · ${displayJob.currentStep ?? displayJob.jobType}`}
               </span>
+              {displayJob.progressMessage && displayJob.status !== 'failed' ? (
+                <span title={displayJob.progressMessage}>{displayJob.progressMessage}</span>
+              ) : null}
               {displayJob.translationMetrics && displayJob.jobType === 'TRANSLATE_CLOUD' ? (
                 <span>
                   {formatTokenCount(displayJob.translationMetrics.inputTokens + displayJob.translationMetrics.outputTokens)} token
@@ -414,13 +473,28 @@ export function SettingsPanel({
                     : ''}
                 </span>
               ) : null}
-              {displayJob.voiceMetrics && displayJob.jobType === 'SYNTHESIZE_VOICE_CLOUD' ? (
+              {displayJob.voiceMetrics && displayJob.jobType.startsWith('SYNTHESIZE_VOICE_') ? (
                 <span>
-                  {formatTokenCount(displayJob.voiceMetrics.submittedCharacters)} ký tự đã gửi
-                  {' · '}{displayJob.voiceMetrics.apiRequests} request
-                  {' · '}{displayJob.voiceMetrics.completedCues}/{displayJob.voiceMetrics.totalCues} cue
+                  {displayJob.jobType === 'SYNTHESIZE_VOICE_CLOUD'
+                    ? `${formatTokenCount(displayJob.voiceMetrics.submittedCharacters)} ký tự đã gửi · ${displayJob.voiceMetrics.apiRequests} request · `
+                    : ''}
+                  {displayJob.voiceMetrics.completedCues}/{displayJob.voiceMetrics.totalCues} cue
                   {displayJob.voiceMetrics.cacheHitCues > 0
                     ? ` · ${displayJob.voiceMetrics.cacheHitCues} cache hit`
+                    : ''}
+                  {(displayJob.voiceMetrics.timingWarningCues ?? 0) > 0
+                    ? ` · cảnh báo thời lượng ${displayJob.voiceMetrics.timingWarningCues}`
+                    : ''}
+                </span>
+              ) : null}
+              {displayJob.recognitionMetrics && displayJob.status === 'completed' ? (
+                <span>
+                  {(displayJob.recognitionMetrics.elapsedSeconds / 60).toFixed(1)} phút xử lý
+                  {' · '}{displayJob.recognitionMetrics.realtimeFactor > 0
+                    ? `${(1 / displayJob.recognitionMetrics.realtimeFactor).toFixed(1)}x thời gian thực`
+                    : 'đã hoàn tất'}
+                  {displayJob.recognitionMetrics.reusedFrames > 0
+                    ? ` · bỏ qua ${displayJob.recognitionMetrics.reusedFrames} frame trùng`
                     : ''}
                 </span>
               ) : null}
@@ -479,8 +553,11 @@ export function SettingsPanel({
               <button type="button" title="Hủy" aria-label="Hủy công việc" disabled={jobBusy} onClick={() => onCancelJob(displayJob.jobId)}><Square size={14} /></button>
             </>
           ) : null}
-          {displayJob?.status === 'failed' ? (
+          {displayJob?.status === 'failed' && !['VOICE_TIMING_REVIEW_REQUIRED', 'VOICE_DURATION_INVALID'].includes(displayJob.errorCode ?? '') ? (
             <button type="button" className="prepare-audio-button" disabled={jobBusy} onClick={() => onRetryJob(displayJob.jobId)}><RotateCcw size={15} /> Thử lại</button>
+          ) : null}
+          {displayJob?.status === 'failed' && ['VOICE_TIMING_REVIEW_REQUIRED', 'VOICE_DURATION_INVALID'].includes(displayJob.errorCode ?? '') ? (
+            <span className="voice-review-required-action">Sửa các câu được đánh dấu rồi tạo giọng lại</span>
           ) : null}
         </div>
       </footer>

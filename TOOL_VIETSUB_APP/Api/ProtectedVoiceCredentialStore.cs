@@ -8,6 +8,7 @@ namespace TOOL_VIETSUB_APP.Api;
 public sealed class ProtectedVoiceCredentialStore
 {
     public const string FptProvider = "fpt";
+    // Compatibility identifier: changing this would make existing DPAPI-protected keys unreadable.
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("TOOL_VIETSUB_VOICE_KEYS_V1");
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly string _credentialPath;

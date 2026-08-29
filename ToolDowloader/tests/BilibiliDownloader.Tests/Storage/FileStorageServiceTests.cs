@@ -59,6 +59,21 @@ public sealed class FileStorageServiceTests
         using var directory = new TemporaryDirectory();
         Assert.Throws<AppException>(() => _service.CreateUniqueOutputPath(directory.Path, "Video", "exe"));
     }
+
+    [Fact]
+    public async Task CreateJobTempDirectory_IsPlacedOnOutputVolumeAndCanBeCleaned()
+    {
+        using var directory = new TemporaryDirectory();
+        var service = new FileStorageService(NullLogger<FileStorageService>.Instance);
+        var jobId = Guid.NewGuid();
+
+        var path = service.CreateJobTempDirectory(jobId, directory.Path);
+
+        Assert.StartsWith(Path.GetFullPath(directory.Path), path, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(".bilibili-temp", path, StringComparison.OrdinalIgnoreCase);
+        await service.CleanupJobTempDirectoryAsync(jobId, directory.Path);
+        Assert.False(Directory.Exists(path));
+    }
 }
 
 internal sealed class TemporaryDirectory : IDisposable

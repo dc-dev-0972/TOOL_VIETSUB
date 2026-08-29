@@ -7,7 +7,7 @@ React WebView UI
     -> strict native message contract
 WinForms host
     -> HTTPS + Bearer access token
-TOOL_VIETSUB_SERVER
+TOOL_VIETSUB
     -> Entity Framework Core
 SQL Server
 ```
@@ -21,11 +21,19 @@ tokens are never posted back into the WebView.
 2. Deploy `TOOL_VIETSUB_AUTH_V2.sql`.
 3. Deploy `TOOL_VIETSUB_REGISTRATION_V3.sql`.
 4. Deploy `TOOL_VIETSUB_QUOTA_V4.sql`.
-5. Configure the registration and SMTP secrets described below.
-6. Start `TOOL_VIETSUB_SERVER` with the HTTPS launch profile.
-7. Open `https://localhost:7198/Setup`.
-8. Create the first administrator account.
-9. Start `TOOL_VIETSUB_APP` and sign in or create a USER account.
+5. Deploy `TOOL_VIETSUB_PASSWORD_RESET_V5.sql`.
+6. Deploy `TOOL_VIETSUB_CLOUD_QUOTA_V6.sql`.
+7. Deploy `TOOL_VIETSUB_CLOUD_POOLS_V7.sql`.
+8. Deploy `TOOL_VIETSUB_PURCHASES_V8.sql`.
+9. Deploy `TOOL_VIETSUB_SEPAY_V9.sql`.
+10. Deploy `TOOL_VIETSUB_SHOWCASE_V10.sql`.
+11. Deploy `TOOL_VIETSUB_FINANCE_V11.sql`.
+12. Deploy `TOOL_VIETSUB_PRICING_V12.sql`.
+13. Configure the registration and SMTP secrets described below.
+14. Start `TOOL_VIETSUB` with the HTTPS launch profile.
+15. Open `https://localhost:7198/Setup`.
+16. Create the first administrator account.
+17. Start `TOOL_VIETSUB_APP` and sign in or create a USER account.
 
 The Setup page is available only while the database contains no existing user.
 The first administrator receives the PRO plan. Passwords are hashed with the
@@ -41,12 +49,12 @@ this with `TOOL_VIETSUB_API_BASE_URL`; non-local URLs must use HTTPS.
 
 ## Registration secret configuration
 
-Development values belong in .NET User Secrets for `TOOL_VIETSUB_SERVER`:
+Development values belong in .NET User Secrets for `TOOL_VIETSUB`:
 
 ```powershell
-dotnet user-secrets set "Registration:OtpSecret" "<random-secret-at-least-32-characters>" --project TOOL_VIETSUB/TOOL_VIETSUB_SERVER.csproj
-dotnet user-secrets set "Smtp:User" "<smtp-account>" --project TOOL_VIETSUB/TOOL_VIETSUB_SERVER.csproj
-dotnet user-secrets set "Smtp:Pass" "<smtp-app-password>" --project TOOL_VIETSUB/TOOL_VIETSUB_SERVER.csproj
+dotnet user-secrets set "Registration:OtpSecret" "<random-secret-at-least-32-characters>" --project TOOL_VIETSUB/TOOL_VIETSUB.csproj
+dotnet user-secrets set "Smtp:User" "<smtp-account>" --project TOOL_VIETSUB/TOOL_VIETSUB.csproj
+dotnet user-secrets set "Smtp:Pass" "<smtp-app-password>" --project TOOL_VIETSUB/TOOL_VIETSUB.csproj
 ```
 
 Production must set `TOOL_VIETSUB_REGISTRATION_OTP_SECRET`,

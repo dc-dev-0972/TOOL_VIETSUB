@@ -4,16 +4,22 @@ import type {
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
 } from 'react'
-import { CheckCircle2, Info, TriangleAlert, X } from 'lucide-react'
+import { CheckCircle2, Download, Info, ShieldCheck, TriangleAlert, X } from 'lucide-react'
 import { AccountView } from './components/AccountView'
 import { AiStorageDialog, type AiStorageSelection } from './components/AiStorageDialog'
 import { ApiErrorDialog } from './components/ApiErrorDialog'
+import { AppUpdateDialog } from './components/AppUpdateDialog'
 import { AuthScreen } from './components/AuthScreen'
+import { EditorErrorBoundary } from './components/EditorErrorBoundary'
+import { DockablePanel, type DockablePanelId } from './components/DockablePanel'
+import { FfmpegSetupDialog } from './components/FfmpegSetupDialog'
 import { Header } from './components/Header'
 import { ImportProgress } from './components/ImportProgress'
 import { ImportVideoDialog } from './components/ImportVideoDialog'
+import { OcrRegionSelector } from './components/OcrRegionSelector'
 import { PreviewPanel } from './components/PreviewPanel'
 import { ProjectDialog } from './components/ProjectDialog'
+import { PurchasePaymentModal } from './components/PurchasePaymentModal'
 import { SettingsPanel } from './components/SettingsPanel'
 import { SubtitlePanel } from './components/SubtitlePanel'
 import { Timeline } from './components/Timeline'
@@ -21,14 +27,30 @@ import { TranslationRetryDialog } from './components/TranslationRetryDialog'
 import { VoiceSelectionDialog } from './components/VoiceSelectionDialog'
 import { VoiceWorkspace } from './components/VoiceWorkspace'
 import { demoSegments } from './data/mock'
+import { fitVerticalEditorLayout } from './lib/editorLayout'
 import { hasNativeHost, postToHost, subscribeToHost } from './lib/host'
+import {
+  PROJECT_HOST_UNAVAILABLE_MESSAGE,
+  PROJECT_OPERATION_TIMEOUT_MESSAGE,
+  ProjectOperationWatchdog,
+} from './lib/projectOperation'
+import { parseServerUtcTimestamp } from './lib/purchasePolling'
 import { defaultSubtitleStyle } from './lib/subtitleStyle'
+import { defaultOcrRegion, normalizeOcrRegion } from './lib/ocrRegion'
+import { getWorkspaceGridLayout } from './lib/workspaceLayout'
 import type {
+  AppUpdateState,
   AuthState,
+  FfmpegInstallProgress,
+  FfmpegRuntimeStatus,
   MediaImportState,
   LocalJobInfo,
+  OcrPreviewResult,
+  OcrRegion,
   ProjectInfo,
   ProjectSummaryInfo,
+  PlanCatalogItemInfo,
+  PurchaseCheckoutInfo,
   RegistrationChallenge,
   RegistrationState,
   SubtitleRemovalSettings,
@@ -42,6 +64,19 @@ import type {
 } from './types'
 
 const timelineDuration = 21
+const initialUpdateState: AppUpdateState = {
+  status: 'idle',
+  currentVersion: '1.0.0',
+  latestVersion: null,
+  updateAvailable: false,
+  mandatory: false,
+  progressPercent: 0,
+  bytesDownloaded: 0,
+  totalBytes: 0,
+  releaseNotes: null,
+  errorCode: null,
+  message: 'Chưa kiểm tra bản cập nhật.',
+}
 const defaultTranslationSettings: TranslationSettingsInfo = {
   provider: 'local',
   modelId: 'auto',
@@ -59,20 +94,34 @@ const defaultVoiceSettings: VoiceSettingsInfo = {
   defaultVoiceId: 'piper:vi-vn-vais1000',
   speakerVoiceIds: {},
   speed: 0,
+  timelineMaximumTempo: 1.2,
+  timelinePreferredTempo: 1.12,
+  timelineMaximumBorrowMilliseconds: 600,
+  trimSilenceEnabled: true,
+  phraseSynthesisEnabled: true,
+  timelineSlowdownEnabled: false,
   fptApiKeyConfigured: false,
   estimatedCharacters: 0,
   voices: [
-    { voiceId: 'piper:vi-vn-vais1000', engine: 'piper', displayName: 'VAIS-1000', gender: 'Nữ', region: 'Việt Nam', style: 'Tự nhiên', modelVersion: 'medium', license: 'MIT', installed: false, isCloud: false, requiresInstall: true },
-    { voiceId: 'vieneu:minh-duc', engine: 'vieneu', displayName: 'Minh Đức', gender: 'Nam', region: 'Bắc', style: 'Tin tức', modelVersion: '3.2.5', license: 'Apache-2.0', installed: false, isCloud: false, requiresInstall: true },
-    { voiceId: 'vieneu:truc-ly', engine: 'vieneu', displayName: 'Trúc Ly', gender: 'Nữ', region: 'Bắc', style: 'Tự nhiên', modelVersion: '3.2.5', license: 'Apache-2.0', installed: false, isCloud: false, requiresInstall: true },
-    { voiceId: 'fpt:banmai', engine: 'fpt', displayName: 'Ban Mai', gender: 'Nữ', region: 'Bắc', style: 'Tự nhiên', modelVersion: 'v5', license: 'FPT.AI Terms', installed: false, isCloud: true, requiresInstall: false },
-    { voiceId: 'fpt:leminh', engine: 'fpt', displayName: 'Lê Minh', gender: 'Nam', region: 'Bắc', style: 'Tự nhiên', modelVersion: 'v5', license: 'FPT.AI Terms', installed: false, isCloud: true, requiresInstall: false },
+    { voiceId: 'piper:vi-vn-vais1000', engine: 'piper', displayName: 'VAIS-1000', gender: 'Nữ', region: 'Việt Nam', style: 'Tự nhiên', modelVersion: 'medium', license: 'MIT', installed: false, isCloud: false, requiresInstall: true, installState: 'MISSING' },
+    { voiceId: 'vieneu:minh-duc', engine: 'vieneu', displayName: 'Minh Đức', gender: 'Nam', region: 'Bắc', style: 'Tin tức', modelVersion: '3.2.5', license: 'Apache-2.0', installed: false, isCloud: false, requiresInstall: true, installState: 'MISSING' },
+    { voiceId: 'vieneu:truc-ly', engine: 'vieneu', displayName: 'Trúc Ly', gender: 'Nữ', region: 'Bắc', style: 'Tự nhiên', modelVersion: '3.2.5', license: 'Apache-2.0', installed: false, isCloud: false, requiresInstall: true, installState: 'MISSING' },
+    { voiceId: 'fpt:banmai', engine: 'fpt', displayName: 'Ban Mai', gender: 'Nữ', region: 'Bắc', style: 'Tự nhiên', modelVersion: 'v5', license: 'FPT.AI Terms', installed: false, isCloud: true, requiresInstall: false, installState: 'ONLINE' },
+    { voiceId: 'fpt:leminh', engine: 'fpt', displayName: 'Lê Minh', gender: 'Nam', region: 'Bắc', style: 'Tự nhiên', modelVersion: 'v5', license: 'FPT.AI Terms', installed: false, isCloud: true, requiresInstall: false, installState: 'ONLINE' },
   ],
 }
 const demoMode = new URLSearchParams(window.location.search).get('demo') === '1'
 const authPreviewMode = new URLSearchParams(window.location.search).get('auth')
 const workspacePreviewMode = new URLSearchParams(window.location.search).get('workspace')
 const initialView = new URLSearchParams(window.location.search).get('view')
+const detachedPanelQuery = new URLSearchParams(window.location.search).get('detachedPanel')
+const detachedPanelMode = (
+  detachedPanelQuery === 'settings'
+  || detachedPanelQuery === 'preview'
+  || detachedPanelQuery === 'subtitles'
+  || detachedPanelQuery === 'timeline'
+) ? detachedPanelQuery as DockablePanelId : null
+const panelSyncChannelName = 'tool-vietsub:detached-panel-sync:v1'
 const layoutStorageKey = 'tool-vietsub:editor-layout:v1'
 const resizerSize = 10
 const editorVerticalPadding = 20
@@ -82,13 +131,29 @@ const minPreviewWidth = 400
 const minSubtitleWidth = 280
 const maxSubtitleWidth = 560
 const minWorkspaceHeight = 290
-const minTimelineHeight = 240
+const minTimelineHeight = 285
+const minimumUsableWorkspaceHeight = 120
+const minimumUsableTimelineHeight = 120
 
 function mirrorRegionCoordinate(position: number, size: number) {
   return Math.min(Math.max(1 - position - size, 0), Math.max(0, 1 - size))
 }
 
 type ResizeTarget = 'settings' | 'subtitles' | 'timeline'
+
+type PanelSyncState = {
+  playing: boolean
+  currentTime: number
+  playbackActive: boolean
+  playbackRate: number
+  selectedSegmentId: number | null
+  timelineFocusRequest: { sequence: number, timeSeconds: number } | null
+}
+
+type PanelSyncMessage =
+  | { type: 'state:request' }
+  | { type: 'state:update', state: PanelSyncState }
+  | { type: 'state:change', state: PanelSyncState }
 
 type ApiErrorState = {
   provider: string
@@ -146,8 +211,21 @@ type ProjectAudioSettings = Pick<ProjectInfo['settings'],
   | 'vietnameseVoiceEnabled'
   | 'vietnameseVoiceVolumePercent'>
 
+type BackgroundMusicSettings = {
+  enabled: boolean
+  volumePercent: number
+  loopEnabled: boolean
+  startSeconds: number
+  trimStartSeconds: number
+  fadeInSeconds: number
+  fadeOutSeconds: number
+  duckingEnabled: boolean
+}
+
 interface LayoutSeparatorProps {
   orientation: 'horizontal' | 'vertical'
+  className?: string
+  active?: boolean
   label: string
   value: number
   min: number
@@ -188,6 +266,8 @@ function readLayoutSizes(): LayoutSizes {
 
 function LayoutSeparator({
   orientation,
+  className,
+  active = true,
   label,
   value,
   min,
@@ -195,9 +275,11 @@ function LayoutSeparator({
   onPointerDown,
   onKeyDown,
 }: LayoutSeparatorProps) {
+  if (!active) return null
+
   return (
     <div
-      className={`layout-resizer layout-resizer--${orientation}`}
+      className={`layout-resizer layout-resizer--${orientation}${className ? ` ${className}` : ''}`}
       role="separator"
       aria-label={label}
       aria-orientation={orientation}
@@ -231,6 +313,7 @@ const demoProject: ProjectInfo = {
   settings: {
     speechModel: 'whisper-balanced',
     ocrLanguageCode: 'zh',
+    ocrRegion: defaultOcrRegion,
     translationModelId: 'opus-mt-zh-vi-official-v2',
     translation: {
       ...defaultTranslationSettings,
@@ -241,6 +324,14 @@ const demoProject: ProjectInfo = {
     originalAudioVolumePercent: 85,
     vietnameseVoiceEnabled: true,
     vietnameseVoiceVolumePercent: 100,
+    backgroundMusicEnabled: false,
+    backgroundMusicVolumePercent: 20,
+    backgroundMusicLoopEnabled: true,
+    backgroundMusicStartSeconds: 0,
+    backgroundMusicTrimStartSeconds: 0,
+    backgroundMusicFadeInSeconds: 1,
+    backgroundMusicFadeOutSeconds: 2,
+    backgroundMusicDuckingEnabled: true,
     vietnameseSubtitlesEnabled: true,
     flipHorizontal: false,
     flipVertical: false,
@@ -261,6 +352,24 @@ const demoProject: ProjectInfo = {
   },
   video: demoVideo,
   voicePlaybackUrl: null,
+  voicePlaybackStale: false,
+  backgroundMusic: null,
+  activeSubtitleTrackId: '49771b22-c611-401e-a50c-c15594d7f25f',
+  subtitleTracks: [{
+    trackId: '49771b22-c611-401e-a50c-c15594d7f25f',
+    displayName: 'Giọng nói · Whisper',
+    source: 'WHISPER_LOCAL',
+    languageCode: 'zh',
+    revision: 1,
+    cueCount: demoSegments.length,
+    translatedCount: demoSegments.filter((segment) => segment.translated.trim()).length,
+    invalidTranslationCount: 0,
+    voicedCueCount: 0,
+    hasVoiceTimeline: false,
+    voiceTimelineStale: false,
+    latestTranslationJobStatus: null,
+    isActive: true,
+  }],
   subtitles: demoSegments,
   jobs: [],
 }
@@ -290,7 +399,7 @@ const demoAuthState: AuthState = {
   status: 'authenticated',
   account: {
     userId: '70f167a8-49e9-4381-8dc7-215b957938bb',
-    email: 'dungdev@toolvietsub.vn',
+    email: 'dungdev@tool-vietsub.vn',
     displayName: 'Dũng Developer',
     role: 'ADMIN',
     status: 'ACTIVE',
@@ -359,6 +468,21 @@ const emptyImportState: MediaImportState = {
   megabytesPerSecond: 0,
 }
 
+const emptyFfmpegStatus: FfmpegRuntimeStatus = {
+  state: 'MISSING',
+  ready: false,
+  managed: false,
+  source: 'NONE',
+  version: null,
+  targetVersion: '9.0.1',
+  ffmpegPath: null,
+  ffprobePath: null,
+  installDirectory: '',
+  downloadBytes: 111253802,
+  license: 'GPL-3.0',
+  sourceUrl: 'https://github.com/FFmpeg/FFmpeg',
+}
+
 const otpPreviewChallenge: RegistrationChallenge = {
   challengeId: '03e775cb-089f-4c91-9d80-dc0578e433ee',
   maskedEmail: 'd***g@gmail.com',
@@ -375,6 +499,12 @@ function App() {
     ...emptyRegistrationState,
     challenge: authPreviewMode === 'otp' ? otpPreviewChallenge : null,
   })
+  const [purchasePlans, setPurchasePlans] = useState<PlanCatalogItemInfo[]>([])
+  const [purchasePlansLoading, setPurchasePlansLoading] = useState(false)
+  const [purchaseBusy, setPurchaseBusy] = useState(false)
+  const [purchasePollPending, setPurchasePollPending] = useState(false)
+  const [purchaseCheckout, setPurchaseCheckout] = useState<PurchaseCheckoutInfo | null>(null)
+  const [purchaseError, setPurchaseError] = useState<string | null>(null)
   const [video, setVideo] = useState<VideoInfo | null>(demoMode ? demoVideo : null)
   const [projects, setProjects] = useState<ProjectSummaryInfo[]>(demoMode ? demoProjects : [])
   const [currentProject, setCurrentProject] = useState<ProjectInfo | null>(demoMode ? demoProject : null)
@@ -382,10 +512,21 @@ function App() {
   const [importDialogOpen, setImportDialogOpen] = useState(workspacePreviewMode === 'import')
   const [projectBusy, setProjectBusy] = useState(false)
   const [jobBusy, setJobBusy] = useState(false)
+  const [ocrRegionSelectorOpen, setOcrRegionSelectorOpen] = useState(false)
+  const [ocrPreviewBusy, setOcrPreviewBusy] = useState(false)
+  const [ocrPreviewResult, setOcrPreviewResult] = useState<OcrPreviewResult | null>(null)
+  const [ocrPreviewError, setOcrPreviewError] = useState<string | null>(null)
   const [modelDownloadPercent, setModelDownloadPercent] = useState<number | null>(null)
+  const [modelDownloadMessage, setModelDownloadMessage] = useState<string | null>(null)
   const [subtitleBusy, setSubtitleBusy] = useState(false)
   const [projectError, setProjectError] = useState<string | null>(null)
   const [importState, setImportState] = useState<MediaImportState>(emptyImportState)
+  const [ffmpegStatus, setFfmpegStatus] = useState<FfmpegRuntimeStatus>(emptyFfmpegStatus)
+  const [ffmpegProgress, setFfmpegProgress] = useState<FfmpegInstallProgress | null>(null)
+  const [ffmpegDialogOpen, setFfmpegDialogOpen] = useState(false)
+  const [ffmpegError, setFfmpegError] = useState<string | null>(null)
+  const [ffmpegPendingFileName, setFfmpegPendingFileName] = useState<string | null>(null)
+  const [ffmpegForce, setFfmpegForce] = useState(false)
   const [segments, setSegments] = useState<SubtitleSegment[]>(demoMode ? demoSegments : [])
   const [selectedSegmentId, setSelectedSegmentId] = useState<number | null>(
     demoMode ? demoSegments[0].id : null,
@@ -395,23 +536,129 @@ function App() {
   )
   const [playing, setPlaying] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
+  const [playbackActive, setPlaybackActive] = useState(false)
+  const [timelineFocusRequest, setTimelineFocusRequest] = useState<{
+    sequence: number
+    timeSeconds: number
+  } | null>(null)
   const [playbackRate, setPlaybackRate] = useState(1)
   const [maximized, setMaximized] = useState(false)
   const [toasts, setToasts] = useState<ToastMessage[]>([])
   const [apiError, setApiError] = useState<ApiErrorState | null>(null)
+  const [updateState, setUpdateState] = useState<AppUpdateState>(initialUpdateState)
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
   const [translationRetryJob, setTranslationRetryJob] = useState<LocalJobInfo | null>(null)
   const [voiceSelectionOpen, setVoiceSelectionOpen] = useState(false)
   const [voicePreviewBusy, setVoicePreviewBusy] = useState(false)
   const [voicePreviewDataUrl, setVoicePreviewDataUrl] = useState<string | null>(null)
+  const [backgroundMusicBusy, setBackgroundMusicBusy] = useState(false)
   const [aiStorageSelection, setAiStorageSelection] = useState<AiStorageSelection | null>(null)
   const [aiStorageProgress, setAiStorageProgress] = useState<{ percent: number, message: string } | null>(null)
   const [layoutSizes, setLayoutSizes] = useState<LayoutSizes>(readLayoutSizes)
+  const [detachedPanelIds, setDetachedPanelIds] = useState<Set<DockablePanelId>>(() => new Set())
   const fileInputRef = useRef<HTMLInputElement>(null)
   const editorLayoutRef = useRef<HTMLElement>(null)
   const workspaceGridRef = useRef<HTMLDivElement>(null)
   const toastSequence = useRef(0)
+  const timingWarningNotifications = useRef(new Set<string>())
   const subtitleStyleSaveTimer = useRef<number | null>(null)
   const audioSettingsSaveTimer = useRef<number | null>(null)
+  const backgroundMusicSettingsSaveTimer = useRef<number | null>(null)
+  const purchasePlansRequested = useRef(false)
+  const purchaseSuccessOrder = useRef<string | null>(null)
+  const purchaseAttempt = useRef<{ planCode: string, idempotencyKey: string } | null>(null)
+  const currentProjectIdRef = useRef<string | null>(demoMode ? demoProject.projectId : null)
+  const projectOperationWatchdogRef = useRef<ProjectOperationWatchdog | null>(null)
+  const ocrPreviewRequestRef = useRef<string | null>(null)
+  const ocrPreviewSequenceRef = useRef(0)
+  const panelSyncChannelRef = useRef<BroadcastChannel | null>(null)
+  const panelSyncReadyRef = useRef(detachedPanelMode === null)
+  const panelSyncApplyingRef = useRef(false)
+  const panelSyncSnapshotRef = useRef<PanelSyncState>({
+    playing,
+    currentTime,
+    playbackActive,
+    playbackRate,
+    selectedSegmentId,
+    timelineFocusRequest,
+  })
+  panelSyncSnapshotRef.current = {
+    playing,
+    currentTime,
+    playbackActive,
+    playbackRate,
+    selectedSegmentId,
+    timelineFocusRequest,
+  }
+
+  useEffect(() => {
+    if (!detachedPanelMode) return
+
+    const panelClass = `detached-panel-app--${detachedPanelMode}`
+    document.body.classList.add('detached-panel-app', panelClass)
+    return () => document.body.classList.remove('detached-panel-app', panelClass)
+  }, [])
+
+  useEffect(() => {
+    if (!('BroadcastChannel' in window)) return
+
+    const channel = new BroadcastChannel(panelSyncChannelName)
+    panelSyncChannelRef.current = channel
+    channel.addEventListener('message', (event: MessageEvent<PanelSyncMessage>) => {
+      const message = event.data
+      if (!message || typeof message !== 'object') return
+
+      if (message.type === 'state:request' && !detachedPanelMode) {
+        channel.postMessage({ type: 'state:update', state: panelSyncSnapshotRef.current } satisfies PanelSyncMessage)
+        return
+      }
+
+      if (message.type === 'state:change' && !detachedPanelMode) {
+        const state = message.state
+        setPlaying(state.playing)
+        setCurrentTime(state.currentTime)
+        setPlaybackActive(state.playbackActive)
+        setPlaybackRate(state.playbackRate)
+        setSelectedSegmentId(state.selectedSegmentId)
+        setTimelineFocusRequest(state.timelineFocusRequest)
+        channel.postMessage({ type: 'state:update', state } satisfies PanelSyncMessage)
+        return
+      }
+
+      if (message.type !== 'state:update' || !detachedPanelMode) return
+      panelSyncReadyRef.current = true
+      panelSyncApplyingRef.current = true
+      const state = message.state
+      setPlaying(state.playing)
+      setCurrentTime(state.currentTime)
+      setPlaybackActive(state.playbackActive)
+      setPlaybackRate(state.playbackRate)
+      setSelectedSegmentId(state.selectedSegmentId)
+      setTimelineFocusRequest(state.timelineFocusRequest)
+      window.setTimeout(() => {
+        panelSyncApplyingRef.current = false
+      }, 0)
+    })
+
+    if (detachedPanelMode) {
+      channel.postMessage({ type: 'state:request' } satisfies PanelSyncMessage)
+    }
+
+    return () => {
+      panelSyncChannelRef.current = null
+      channel.close()
+    }
+  }, [])
+
+  useEffect(() => {
+    const channel = panelSyncChannelRef.current
+    if (!channel || panelSyncApplyingRef.current
+      || (detachedPanelMode && !panelSyncReadyRef.current)) return
+    channel.postMessage({
+      type: detachedPanelMode ? 'state:change' : 'state:update',
+      state: panelSyncSnapshotRef.current,
+    } satisfies PanelSyncMessage)
+  }, [currentTime, playbackActive, playbackRate, playing, selectedSegmentId, timelineFocusRequest])
 
   useEffect(() => () => {
     if (subtitleStyleSaveTimer.current !== null) {
@@ -419,6 +666,9 @@ function App() {
     }
     if (audioSettingsSaveTimer.current !== null) {
       window.clearTimeout(audioSettingsSaveTimer.current)
+    }
+    if (backgroundMusicSettingsSaveTimer.current !== null) {
+      window.clearTimeout(backgroundMusicSettingsSaveTimer.current)
     }
   }, [])
 
@@ -430,6 +680,10 @@ function App() {
     if (audioSettingsSaveTimer.current !== null) {
       window.clearTimeout(audioSettingsSaveTimer.current)
       audioSettingsSaveTimer.current = null
+    }
+    if (backgroundMusicSettingsSaveTimer.current !== null) {
+      window.clearTimeout(backgroundMusicSettingsSaveTimer.current)
+      backgroundMusicSettingsSaveTimer.current = null
     }
   }, [currentProject?.projectId])
 
@@ -468,24 +722,22 @@ function App() {
       }
     }
 
-    const editorHeight = editorLayoutRef.current?.clientHeight ?? Math.max(window.innerHeight - 96, 624)
-    const usableEditorHeight = Math.max(
-      minWorkspaceHeight + minTimelineHeight,
-      editorHeight - editorVerticalPadding - resizerSize,
-    )
-    const maxTimelineHeight = Math.max(
-      minTimelineHeight,
-      usableEditorHeight - minWorkspaceHeight,
-    )
+    const editorHeight = editorLayoutRef.current?.clientHeight ?? Math.max(window.innerHeight - 96, 0)
+    const verticalLayout = fitVerticalEditorLayout({
+      editorHeight,
+      requestedTimelineHeight: candidate.timelineHeight,
+      verticalPadding: editorVerticalPadding,
+      resizerSize,
+      preferredWorkspaceHeight: minWorkspaceHeight,
+      preferredTimelineHeight: minTimelineHeight,
+      minimumUsableWorkspaceHeight,
+      minimumUsableTimelineHeight,
+    })
 
     return {
       settingsWidth,
       subtitleWidth,
-      timelineHeight: clamp(
-        Math.round(candidate.timelineHeight),
-        minTimelineHeight,
-        maxTimelineHeight,
-      ),
+      timelineHeight: verticalLayout.timelineHeight,
     }
   }, [])
 
@@ -587,12 +839,40 @@ function App() {
     })
   }, [fitLayout])
 
+  const handlePanelDetachedChange = useCallback((panelId: DockablePanelId, detached: boolean) => {
+    setDetachedPanelIds((current) => {
+      if (current.has(panelId) === detached) return current
+      const next = new Set(current)
+      if (detached) next.add(panelId)
+      else next.delete(panelId)
+      return next
+    })
+  }, [])
+
+  const settingsPanelDetached = detachedPanelIds.has('settings')
+  const previewPanelDetached = detachedPanelIds.has('preview')
+  const subtitlePanelDetached = detachedPanelIds.has('subtitles')
+  const timelinePanelDetached = detachedPanelIds.has('timeline')
+  const workspaceLayout = getWorkspaceGridLayout({
+    settingsDetached: settingsPanelDetached,
+    previewDetached: previewPanelDetached,
+    subtitlesDetached: subtitlePanelDetached,
+    settingsWidth: layoutSizes.settingsWidth,
+    subtitlesWidth: layoutSizes.subtitleWidth,
+    minimumSettingsWidth: minSettingsWidth,
+    minimumPreviewWidth: minPreviewWidth,
+    minimumSubtitlesWidth: minSubtitleWidth,
+    resizerSize,
+  })
+
   const editorLayoutStyle = {
-    '--timeline-height': `${layoutSizes.timelineHeight}px`,
+    '--timeline-height': timelinePanelDetached ? '0px' : `${layoutSizes.timelineHeight}px`,
+    '--timeline-resizer-size': timelinePanelDetached ? '0px' : `${resizerSize}px`,
   } as CSSProperties
   const workspaceGridStyle = {
     '--settings-panel-width': `${layoutSizes.settingsWidth}px`,
     '--subtitle-panel-width': `${layoutSizes.subtitleWidth}px`,
+    gridTemplateColumns: workspaceLayout.gridTemplateColumns,
   } as CSSProperties
 
   const notify = useCallback((title: string, description: string, tone: ToastMessage['tone'] = 'info') => {
@@ -604,12 +884,56 @@ function App() {
     }, 4200)
   }, [])
 
+  if (projectOperationWatchdogRef.current === null) {
+    projectOperationWatchdogRef.current = new ProjectOperationWatchdog()
+  }
+
+  const clearProjectOperationWatchdog = useCallback(() => {
+    projectOperationWatchdogRef.current?.clear()
+  }, [])
+
+  const startProjectOperation = useCallback((
+    type: 'project:create' | 'project:open' | 'project:rename',
+    payload: Record<string, unknown>,
+  ) => {
+    clearProjectOperationWatchdog()
+    setProjectError(null)
+
+    if (!hasNativeHost()) {
+      setProjectBusy(false)
+      setProjectError(PROJECT_HOST_UNAVAILABLE_MESSAGE)
+      return
+    }
+
+    setProjectBusy(true)
+    projectOperationWatchdogRef.current?.arm(() => {
+      setProjectBusy(false)
+      setProjectError(PROJECT_OPERATION_TIMEOUT_MESSAGE)
+      postToHost('project:recover')
+    })
+    postToHost(type, payload)
+  }, [clearProjectOperationWatchdog])
+
+  const loadPurchasePlans = useCallback(() => {
+    if (!hasNativeHost()) return
+    purchasePlansRequested.current = true
+    setPurchasePlansLoading(true)
+    postToHost('purchase:plans:load')
+  }, [])
+
+  const pollPurchaseStatus = useCallback(() => {
+    if (!purchaseCheckout || purchasePollPending || purchaseCheckout.isPaid || purchaseCheckout.isExpired) return
+    setPurchasePollPending(true)
+    postToHost('purchase:checkout:status', { orderNumber: purchaseCheckout.orderNumber })
+  }, [purchaseCheckout, purchasePollPending])
+
   const loadVideo = useCallback((nextVideo: VideoInfo) => {
     setVideo(nextVideo)
     setSegments(demoSegments)
     setSelectedSegmentId(demoSegments[0].id)
     setCurrentTime(0)
     setPlaying(false)
+    setPlaybackActive(false)
     notify(
       'Đã nhập video',
       `${nextVideo.fileName} đã sẵn sàng trong trình biên tập UI.`,
@@ -619,18 +943,23 @@ function App() {
 
   const handlePlaybackError = useCallback(() => {
     setPlaying(false)
+    setPlaybackActive(false)
+  }, [])
+
+  const handleVoicePlaybackError = useCallback(() => {
+    setPlaying(false)
+    setPlaybackActive(false)
     notify(
-      'Không thể phát video',
-      'Codec video chưa được WebView2 hỗ trợ. Pipeline local vẫn có thể xử lý bằng FFmpeg.',
+      'Không thể phát giọng Việt',
+      'Track giọng Việt chưa sẵn sàng hoặc file audio đã thay đổi. Hãy tạo giọng lại.',
       'warning',
     )
   }, [notify])
 
-  const handleVoicePlaybackError = useCallback(() => {
-    setPlaying(false)
+  const handleBackgroundMusicPlaybackError = useCallback(() => {
     notify(
-      'Không thể phát giọng Việt',
-      'Track giọng Việt chưa sẵn sàng hoặc file audio đã thay đổi. Hãy tạo giọng lại.',
+      'Không thể phát nhạc nền',
+      'File nhạc nền không còn sẵn sàng hoặc định dạng không thể phát thử.',
       'warning',
     )
   }, [notify])
@@ -660,7 +989,22 @@ function App() {
         && typeof message.project === 'object'
         && message.project !== null
       ) {
+        clearProjectOperationWatchdog()
         const project = message.project as ProjectInfo
+        const projectChanged = currentProjectIdRef.current !== project.projectId
+        currentProjectIdRef.current = project.projectId
+        if (projectChanged) {
+          setPlaying(false)
+          setPlaybackActive(false)
+          setCurrentTime(0)
+          setVoicePreviewBusy(false)
+          setVoicePreviewDataUrl(null)
+          setOcrRegionSelectorOpen(false)
+          setOcrPreviewBusy(false)
+          setOcrPreviewResult(null)
+          setOcrPreviewError(null)
+          ocrPreviewRequestRef.current = null
+        }
         setCurrentProject(project)
         setProjectBusy(false)
         setProjectError(null)
@@ -676,6 +1020,75 @@ function App() {
         } else {
           setVideo(null)
         }
+      }
+
+      if (message.type === 'ffmpeg:status'
+        && typeof message.status === 'object'
+        && message.status !== null) {
+        const status = message.status as FfmpegRuntimeStatus
+        setFfmpegStatus(status)
+        if (status.ready) {
+          setFfmpegDialogOpen(false)
+          setFfmpegError(null)
+          setFfmpegPendingFileName(null)
+        }
+      }
+
+      if (message.type === 'ffmpeg:install:required'
+        && typeof message.status === 'object'
+        && message.status !== null) {
+        setFfmpegStatus(message.status as FfmpegRuntimeStatus)
+        setFfmpegPendingFileName(String(message.fileName ?? 'video'))
+        setFfmpegProgress(null)
+        setFfmpegError(null)
+        setFfmpegForce(false)
+        setFfmpegDialogOpen(true)
+      }
+
+      if (message.type === 'ffmpeg:install:progress'
+        && typeof message.progress === 'object'
+        && message.progress !== null) {
+        const progress = message.progress as FfmpegInstallProgress
+        if (progress.phase === 'READY') {
+          setFfmpegProgress(null)
+          return
+        }
+        setFfmpegProgress(progress)
+        setFfmpegError(null)
+        setFfmpegStatus((current) => ({ ...current, state: 'INSTALLING' }))
+      }
+
+      if (message.type === 'ffmpeg:install:completed'
+        && typeof message.status === 'object'
+        && message.status !== null) {
+        const status = message.status as FfmpegRuntimeStatus
+        setFfmpegStatus(status)
+        setFfmpegProgress(null)
+        setFfmpegError(null)
+        setFfmpegDialogOpen(false)
+        setFfmpegPendingFileName(null)
+        notify('Công cụ video đã sẵn sàng', `FFmpeg ${status.version ?? status.targetVersion} đã được cài và xác minh.`, 'success')
+      }
+
+      if (message.type === 'ffmpeg:install:failed') {
+        if (typeof message.status === 'object' && message.status !== null) {
+          setFfmpegStatus({ ...(message.status as FfmpegRuntimeStatus), state: 'ERROR' })
+        } else {
+          setFfmpegStatus((current) => ({ ...current, state: 'ERROR' }))
+        }
+        setFfmpegProgress(null)
+        setFfmpegError(String(message.message ?? 'Không thể cài FFmpeg.'))
+        setFfmpegDialogOpen(true)
+      }
+
+      if (message.type === 'ffmpeg:install:cancelled') {
+        if (typeof message.status === 'object' && message.status !== null) {
+          setFfmpegStatus(message.status as FfmpegRuntimeStatus)
+        }
+        setFfmpegProgress(null)
+        setFfmpegError(null)
+        setFfmpegDialogOpen(false)
+        setFfmpegPendingFileName(null)
       }
 
       if (message.type === 'video:import:started') {
@@ -724,8 +1137,39 @@ function App() {
         )
       }
 
+      if (message.type === 'project:idle') {
+        clearProjectOperationWatchdog()
+        setProjectBusy(false)
+      }
+
+      if (message.type === 'background-music:busy') {
+        setBackgroundMusicBusy(Boolean(message.busy))
+      }
+
+      if (message.type === 'background-music:cancelled') {
+        setBackgroundMusicBusy(false)
+      }
+
+      if (message.type === 'background-music:completed') {
+        setBackgroundMusicBusy(false)
+        notify(
+          'Đã thêm nhạc nền',
+          `${String(message.fileName ?? 'File nhạc')} đã được lưu trong project.`,
+          'success',
+        )
+      }
+
+      if (message.type === 'background-music:removed') {
+        setBackgroundMusicBusy(false)
+        notify('Đã xóa nhạc nền', 'Video sẽ không còn sử dụng track nhạc nền.', 'success')
+      }
+
       if (message.type === 'job:changed' && typeof message.job === 'object' && message.job !== null) {
         const changedJob = message.job as ProjectInfo['jobs'][number]
+        const changedProjectId = String(message.projectId ?? changedJob.projectId ?? '')
+        if (changedProjectId
+          && currentProjectIdRef.current
+          && changedProjectId !== currentProjectIdRef.current) return
         setCurrentProject((current) => current ? ({
           ...current,
           jobs: current.jobs.some((job) => job.jobId === changedJob.jobId)
@@ -733,12 +1177,37 @@ function App() {
             : [...current.jobs, changedJob],
         }) : current)
         setJobBusy(changedJob.status === 'pending' || changedJob.status === 'running')
+        const timingWarningCount = changedJob.voiceMetrics?.timingWarningCues ?? 0
+        if (
+          changedJob.status === 'completed'
+          && changedJob.jobType.startsWith('SYNTHESIZE_VOICE_')
+          && timingWarningCount > 0
+          && !timingWarningNotifications.current.has(changedJob.jobId)
+        ) {
+          timingWarningNotifications.current.add(changedJob.jobId)
+          setActiveNav('subtitle')
+          notify(
+            'Đã tạo giọng, có cảnh báo',
+            `Đã tạo giọng thành công. ${timingWarningCount} cue dài hơn khung phụ đề; hãy mở Cảnh báo thời lượng để kiểm tra.`,
+            'warning',
+          )
+        }
         if (changedJob.status === 'failed' && isCloudVoiceApiError(changedJob.errorCode ?? '')) {
           setApiError({
             code: changedJob.errorCode ?? 'FPT_PROVIDER_ERROR',
             message: changedJob.errorMessage ?? 'Không thể hoàn tất yêu cầu tạo giọng FPT.AI.',
             provider: 'FPT.AI',
           })
+        }
+        if (changedJob.status === 'failed' && ['VOICE_TIMING_REVIEW_REQUIRED', 'VOICE_DURATION_INVALID'].includes(changedJob.errorCode ?? '')) {
+          setActiveNav('subtitle')
+          notify(
+            changedJob.errorCode === 'VOICE_DURATION_INVALID'
+              ? 'Timeline có thời lượng không hợp lệ'
+              : 'Cần kiểm duyệt thời lượng giọng',
+            changedJob.errorMessage ?? 'Một số câu quá dài so với timeline. Hãy mở bộ lọc Cảnh báo thời lượng để kiểm tra.',
+            'warning',
+          )
         }
       }
 
@@ -749,10 +1218,14 @@ function App() {
       if (message.type === 'model:download:progress'
         && typeof message.progress === 'object'
         && message.progress !== null) {
-        const progress = message.progress as { percent?: number }
+        const progress = message.progress as { percent?: number, fileName?: string }
         const percent = Math.max(0, Math.min(100, Number(progress.percent ?? 0)))
         setModelDownloadPercent(percent)
-        if (percent >= 100) setModelDownloadPercent(null)
+        setModelDownloadMessage(`Đang tải ${String(progress.fileName ?? 'model giọng đọc')}.`)
+        if (percent >= 100) {
+          setModelDownloadPercent(null)
+          setModelDownloadMessage(null)
+        }
       }
 
       if (message.type === 'runtime:install:progress'
@@ -767,7 +1240,11 @@ function App() {
           })
         } else {
           setModelDownloadPercent(percent)
-          if (percent >= 100) setModelDownloadPercent(null)
+          setModelDownloadMessage(String(progress.message ?? 'Đang chuẩn bị bộ giọng local.'))
+          if (percent >= 100) {
+            setModelDownloadPercent(null)
+            setModelDownloadMessage(null)
+          }
         }
       }
 
@@ -787,10 +1264,14 @@ function App() {
         )
       }
 
+      if (message.type === 'subtitle:cancelled') {
+        setSubtitleBusy(false)
+      }
+
       if (message.type === 'translation:settings:saved') {
         notify(
           'Đã lưu cấu hình dịch',
-          'Bối cảnh, glossary và API key đã được cập nhật an toàn.',
+          'Bối cảnh, glossary và cấu hình Cloud đã được cập nhật.',
           'success',
         )
       }
@@ -815,6 +1296,7 @@ function App() {
 
       if (message.type === 'voice:cloud:previewed') {
         setVoicePreviewBusy(false)
+        setBackgroundMusicBusy(false)
         setVoicePreviewDataUrl(String(message.audioDataUrl ?? ''))
         notify('FPT.AI đã sẵn sàng', 'API key và giọng đọc đã được kiểm tra thành công.', 'success')
       }
@@ -822,6 +1304,7 @@ function App() {
       if (message.type === 'voice:model:installed') {
         setProjectBusy(false)
         setModelDownloadPercent(null)
+        setModelDownloadMessage(null)
         notify('Đã cài bộ giọng', 'Model local đã sẵn sàng để tạo giọng.', 'success')
       }
 
@@ -870,11 +1353,13 @@ function App() {
       }
 
       if (message.type === 'workspace:error') {
+        clearProjectOperationWatchdog()
         const code = String(message.code ?? 'WORKSPACE_ERROR')
         const errorMessage = String(message.message ?? 'Không thể xử lý workspace.')
         setProjectBusy(false)
         setJobBusy(false)
         setModelDownloadPercent(null)
+        setModelDownloadMessage(null)
         setSubtitleBusy(false)
         setImportState(emptyImportState)
         setVoicePreviewBusy(false)
@@ -906,6 +1391,18 @@ function App() {
         setMaximized(Boolean(message.maximized))
       }
 
+      if (
+        message.type === 'app:update:state'
+        && typeof message.state === 'object'
+        && message.state !== null
+      ) {
+        const nextUpdateState = message.state as AppUpdateState
+        setUpdateState(nextUpdateState)
+        if (nextUpdateState.updateAvailable || nextUpdateState.mandatory) {
+          setUpdateDialogOpen(true)
+        }
+      }
+
       if (message.type === 'auth:state' && typeof message.state === 'object' && message.state !== null) {
         const nextState = message.state as AuthState
         setAuthState((current) => (
@@ -916,9 +1413,74 @@ function App() {
         if (nextState.status === 'authenticated') {
           setRegistrationState(emptyRegistrationState)
         } else if (nextState.status === 'unauthenticated') {
+          clearProjectOperationWatchdog()
+          currentProjectIdRef.current = null
           setProjects([])
           setCurrentProject(null)
           setVideo(null)
+          setPurchaseCheckout(null)
+          setPurchasePlans([])
+          purchaseAttempt.current = null
+          purchasePlansRequested.current = false
+        }
+      }
+
+      if (message.type === 'ocr:preview:result'
+        && String(message.requestId ?? '') === ocrPreviewRequestRef.current) {
+        setOcrPreviewBusy(false)
+        setOcrPreviewError(null)
+        setOcrPreviewResult(message.result as OcrPreviewResult)
+      }
+
+      if (message.type === 'ocr:preview:failed'
+        && String(message.requestId ?? '') === ocrPreviewRequestRef.current) {
+        setOcrPreviewBusy(false)
+        setOcrPreviewResult(null)
+        setOcrPreviewError(String(message.message ?? 'Không thể quét thử vùng OCR.'))
+      }
+
+      if (message.type === 'purchase:plans' && Array.isArray(message.plans)) {
+        setPurchasePlans(message.plans as PlanCatalogItemInfo[])
+        setPurchasePlansLoading(false)
+      }
+
+      if (message.type === 'purchase:checkout:busy') {
+        setPurchaseBusy(true)
+        setPurchaseError(null)
+      }
+
+      if (message.type === 'purchase:checkout'
+        && typeof message.checkout === 'object'
+        && message.checkout !== null) {
+        setPurchaseBusy(false)
+        setPurchasePollPending(false)
+        setPurchaseError(null)
+        setPurchaseCheckout(message.checkout as PurchaseCheckoutInfo)
+      }
+
+      if (message.type === 'purchase:status'
+        && typeof message.checkout === 'object'
+        && message.checkout !== null) {
+        setPurchasePollPending(false)
+        setPurchaseError(null)
+        setPurchaseCheckout(message.checkout as PurchaseCheckoutInfo)
+      }
+
+      if (message.type === 'purchase:error') {
+        const operation = String(message.operation ?? 'checkout')
+        const errorCode = String(message.code ?? 'PURCHASE_FAILED')
+        const errorMessage = String(message.message ?? 'Không thể xử lý thanh toán.')
+        if (operation === 'plans') {
+          setPurchasePlansLoading(false)
+          purchasePlansRequested.current = false
+        } else if (operation === 'status') {
+          setPurchasePollPending(false)
+          setPurchaseError(errorMessage)
+        } else {
+          setPurchaseBusy(false)
+          setPurchaseError(errorMessage)
+          if (errorCode !== 'SERVER_UNAVAILABLE') purchaseAttempt.current = null
+          notify('Chưa thể tạo thanh toán', errorMessage, 'warning')
         }
       }
 
@@ -961,14 +1523,37 @@ function App() {
     if (!hasNativeHost()) {
       setAuthState(demoMode && !authPreviewMode ? demoAuthState : signedOutState)
     }
-    return unsubscribe
-  }, [loadVideo, notify])
+    return () => {
+      clearProjectOperationWatchdog()
+      unsubscribe()
+    }
+  }, [clearProjectOperationWatchdog, loadVideo, notify])
 
   useEffect(() => {
     if (authState.status === 'authenticated' && hasNativeHost()) {
       postToHost('project:list')
+      postToHost('ffmpeg:status')
     }
   }, [authState.status])
+
+  useEffect(() => {
+    if (authState.status === 'authenticated'
+      && activeNav === 'account'
+      && !purchasePlansRequested.current) {
+      loadPurchasePlans()
+    }
+  }, [activeNav, authState.status, loadPurchasePlans])
+
+  useEffect(() => {
+    if (!purchaseCheckout?.isPaid
+      || purchaseSuccessOrder.current === purchaseCheckout.orderNumber) return
+    purchaseSuccessOrder.current = purchaseCheckout.orderNumber
+    purchaseAttempt.current = null
+    setPurchasePollPending(false)
+    notify('Thanh toán thành công', `Gói ${purchaseCheckout.planName} đã được kích hoạt.`, 'success')
+    postToHost('auth:refresh')
+    loadPurchasePlans()
+  }, [loadPurchasePlans, notify, purchaseCheckout])
 
   useEffect(() => {
     if (!playing || !video || video.playbackUrl) return
@@ -977,14 +1562,25 @@ function App() {
       setCurrentTime((time) => {
         if (time >= video.durationSeconds) {
           setPlaying(false)
-          return 0
+          setPlaybackActive(false)
+          return video.durationSeconds
         }
-        return Math.min(video.durationSeconds, time + 0.1)
+        return Math.min(video.durationSeconds, time + 0.1 * playbackRate)
       })
     }, 100)
 
     return () => window.clearInterval(timer)
-  }, [playing, video])
+  }, [playbackRate, playing, video])
+
+  const videoPlaybackIdentity = video
+    ? `${currentProject?.projectId ?? 'browser'}:${video.sha256 ?? video.fileName}:${video.playbackUrl ?? ''}`
+    : ''
+
+  useEffect(() => {
+    setPlaying(false)
+    setPlaybackActive(false)
+    setCurrentTime(0)
+  }, [videoPlaybackIdentity])
 
   useEffect(() => {
     const source = video?.playbackUrl
@@ -1024,8 +1620,22 @@ function App() {
       notify('Chưa có video', 'Hãy nhập video trước khi sử dụng điều khiển phát.', 'warning')
       return
     }
-    setPlaying((value) => !value)
+    setPlaying((value) => {
+      if (value) setPlaybackActive(false)
+      return !value
+    })
   }
+
+  const handlePlaybackStateChange = useCallback((state: 'playing' | 'paused' | 'waiting') => {
+    if (state === 'playing') {
+      setPlaybackActive(true)
+      setPlaying(true)
+      return
+    }
+
+    setPlaybackActive(false)
+    if (state === 'paused') setPlaying(false)
+  }, [])
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
@@ -1051,6 +1661,13 @@ function App() {
     return () => window.removeEventListener('keydown', handleShortcut)
   })
 
+  const ocrRegion = normalizeOcrRegion(currentProject?.settings.ocrRegion)
+  const activeRecognitionJob = currentProject?.jobs.find((job) => (
+    ['pending', 'running', 'paused', 'interrupted'].includes(job.status)
+  ))
+  const displayedRecognitionJob = activeRecognitionJob ?? currentProject?.jobs.at(-1)
+  const canStartOcrJob = !displayedRecognitionJob
+    || ['completed', 'cancelled'].includes(displayedRecognitionJob.status)
   const projectRemovalRegions = currentProject?.settings.originalSubtitleRemovalRegions
   const subtitleRemoval: SubtitleRemovalSettings = {
     enabled: currentProject?.settings.removeOriginalSubtitles ?? false,
@@ -1061,13 +1678,13 @@ function App() {
     height: currentProject?.settings.originalSubtitleRegionHeight ?? 0.16,
     regions: projectRemovalRegions?.length
       ? projectRemovalRegions
-      : [{
+      : currentProject?.settings.removeOriginalSubtitles ? [{
           id: 'legacy',
           x: currentProject?.settings.originalSubtitleRegionX ?? 0.05,
           y: currentProject?.settings.originalSubtitleRegionY ?? 0.70,
           width: currentProject?.settings.originalSubtitleRegionWidth ?? 0.90,
           height: currentProject?.settings.originalSubtitleRegionHeight ?? 0.16,
-        }],
+        }] : [],
   }
 
   const videoTransform: VideoTransformSettings = {
@@ -1175,8 +1792,19 @@ function App() {
     vietnameseVoiceVolumePercent: currentProject?.settings.vietnameseVoiceVolumePercent ?? 100,
   }
   const sourceAudioAvailable = Boolean(video && video.hasAudio !== false)
-  const voiceTrackAvailable = segments.some((segment) => segment.hasVoice)
-  const voicePreviewAvailable = Boolean(currentProject?.voicePlaybackUrl && voiceTrackAvailable)
+  const voicePreviewAvailable = Boolean(currentProject?.voicePlaybackUrl)
+  const voiceTrackAvailable = voicePreviewAvailable && !currentProject?.voicePlaybackStale
+  const backgroundMusicAvailable = Boolean(currentProject?.backgroundMusic)
+  const backgroundMusicSettings: BackgroundMusicSettings = {
+    enabled: currentProject?.settings.backgroundMusicEnabled ?? false,
+    volumePercent: currentProject?.settings.backgroundMusicVolumePercent ?? 20,
+    loopEnabled: currentProject?.settings.backgroundMusicLoopEnabled ?? true,
+    startSeconds: currentProject?.settings.backgroundMusicStartSeconds ?? 0,
+    trimStartSeconds: currentProject?.settings.backgroundMusicTrimStartSeconds ?? 0,
+    fadeInSeconds: currentProject?.settings.backgroundMusicFadeInSeconds ?? 1,
+    fadeOutSeconds: currentProject?.settings.backgroundMusicFadeOutSeconds ?? 2,
+    duckingEnabled: currentProject?.settings.backgroundMusicDuckingEnabled ?? true,
+  }
 
   const updateAudioSettings = (next: ProjectAudioSettings, immediate = false) => {
     const normalized: ProjectAudioSettings = {
@@ -1207,6 +1835,52 @@ function App() {
     audioSettingsSaveTimer.current = window.setTimeout(save, 160)
   }
 
+  const updateBackgroundMusicSettings = (
+    next: BackgroundMusicSettings,
+    immediate = false,
+  ) => {
+    const musicDuration = currentProject?.backgroundMusic?.durationSeconds ?? Number.MAX_SAFE_INTEGER
+    const videoDuration = video?.durationSeconds ?? 24 * 60 * 60
+    const normalized: BackgroundMusicSettings = {
+      enabled: next.enabled && backgroundMusicAvailable,
+      volumePercent: Math.min(100, Math.max(0, next.volumePercent)),
+      loopEnabled: next.loopEnabled,
+      startSeconds: Math.min(videoDuration, Math.max(0, next.startSeconds)),
+      trimStartSeconds: Math.min(Math.max(0, musicDuration - 0.01), Math.max(0, next.trimStartSeconds)),
+      fadeInSeconds: Math.min(30, Math.max(0, next.fadeInSeconds)),
+      fadeOutSeconds: Math.min(30, Math.max(0, next.fadeOutSeconds)),
+      duckingEnabled: next.duckingEnabled,
+    }
+    setCurrentProject((current) => current ? ({
+      ...current,
+      settings: {
+        ...current.settings,
+        backgroundMusicEnabled: normalized.enabled,
+        backgroundMusicVolumePercent: normalized.volumePercent,
+        backgroundMusicLoopEnabled: normalized.loopEnabled,
+        backgroundMusicStartSeconds: normalized.startSeconds,
+        backgroundMusicTrimStartSeconds: normalized.trimStartSeconds,
+        backgroundMusicFadeInSeconds: normalized.fadeInSeconds,
+        backgroundMusicFadeOutSeconds: normalized.fadeOutSeconds,
+        backgroundMusicDuckingEnabled: normalized.duckingEnabled,
+      },
+    }) : current)
+
+    if (!hasNativeHost()) return
+    if (backgroundMusicSettingsSaveTimer.current !== null) {
+      window.clearTimeout(backgroundMusicSettingsSaveTimer.current)
+    }
+    const save = () => {
+      postToHost('project:background-music:settings:update', normalized)
+      backgroundMusicSettingsSaveTimer.current = null
+    }
+    if (immediate) {
+      save()
+      return
+    }
+    backgroundMusicSettingsSaveTimer.current = window.setTimeout(save, 160)
+  }
+
   const updateSubtitleSegment = (cueId: string, original: string, translated: string) => {
     if (hasNativeHost()) {
       setSubtitleBusy(true)
@@ -1232,7 +1906,10 @@ function App() {
     setSegments((current) => current.map(updateLocalSegment))
     setCurrentProject((current) => current ? ({
       ...current,
-      voicePlaybackUrl: null,
+      voicePlaybackStale: current.voicePlaybackStale
+        || Boolean(current.voicePlaybackUrl && current.subtitles.some((segment) => (
+          segment.cueId === cueId && segment.translated.trim() !== translated.trim()
+        ))),
       subtitles: current.subtitles.map(updateLocalSegment),
     }) : current)
     notify(
@@ -1265,6 +1942,8 @@ function App() {
 
   const installVoice = (voiceId: string) => {
     setProjectBusy(true)
+    setModelDownloadPercent(0)
+    setModelDownloadMessage('Đang kiểm tra bộ giọng đã có trên máy.')
     if (hasNativeHost()) {
       postToHost('voice:model:install', { voiceId })
       return
@@ -1278,13 +1957,15 @@ function App() {
           ...current.settings.voice,
           voices: current.settings.voice.voices.map((voice) => (
             !voice.isCloud && voice.engine === (voiceId.startsWith('vieneu:') ? 'vieneu' : 'piper')
-              ? { ...voice, installed: true }
+              ? { ...voice, installed: true, installState: 'READY' }
               : voice
           )),
         },
       },
     }) : current)
     setProjectBusy(false)
+    setModelDownloadPercent(null)
+    setModelDownloadMessage(null)
   }
 
   const openVoiceSelection = () => {
@@ -1296,12 +1977,17 @@ function App() {
     setVoiceSelectionOpen(true)
   }
 
-  const startVoiceSynthesis = (voiceId: string, speed: number, apiKey?: string) => {
+  const startVoiceSynthesis = (
+    voiceId: string,
+    speed: number,
+    apiKey?: string,
+    forcePhraseRegeneration = false,
+  ) => {
     setVoiceSelectionOpen(false)
     setVoicePreviewDataUrl(null)
     setJobBusy(true)
     if (hasNativeHost()) {
-      postToHost('job:voice:synthesize', { voiceId, speed, apiKey })
+      postToHost('job:voice:synthesize', { voiceId, speed, apiKey, forcePhraseRegeneration })
       return
     }
 
@@ -1372,19 +2058,90 @@ function App() {
     setSegments((current) => current.map(update))
     setCurrentProject((current) => current ? ({
       ...current,
-      voicePlaybackUrl: null,
+      voicePlaybackStale: current.voicePlaybackStale || Boolean(current.voicePlaybackUrl),
       subtitles: current.subtitles.map(update),
     }) : current)
   }
 
+  const updateUi = (
+    <>
+      <button
+        type="button"
+        className={`app-update-launcher app-update-launcher--${updateState.status}`}
+        onClick={() => setUpdateDialogOpen(true)}
+        title="Mở trung tâm cập nhật"
+      >
+        {updateState.updateAvailable ? <Download size={14} /> : <ShieldCheck size={14} />}
+        <span>v{updateState.currentVersion}</span>
+        {updateState.updateAvailable ? <strong>Có bản mới</strong> : null}
+      </button>
+
+      <AppUpdateDialog
+        open={updateDialogOpen}
+        state={updateState}
+        onClose={() => setUpdateDialogOpen(false)}
+        onCheck={() => postToHost('app:update:check')}
+        onDownload={() => postToHost('app:update:download')}
+        onCancel={() => postToHost('app:update:cancel')}
+        onInstall={() => postToHost('app:update:install')}
+      />
+    </>
+  )
+
+  if (detachedPanelMode
+    && (authState.status !== 'authenticated' || !authState.account || !authState.entitlements)) {
+    return <div className="detached-panel-loading">Đang đồng bộ bảng điều khiển…</div>
+  }
+
+  const updateOcrRegion = (next: OcrRegion, persist = true) => {
+    const normalized = normalizeOcrRegion(next)
+    setCurrentProject((current) => current ? ({
+      ...current,
+      settings: {
+        ...current.settings,
+        ocrRegion: normalized,
+      },
+    }) : current)
+    if (persist && hasNativeHost()) {
+      postToHost('project:ocr-region:update', normalized)
+    }
+  }
+
+  const requestOcrPreview = (timeSeconds: number, region: OcrRegion) => {
+    setOcrPreviewResult(null)
+    setOcrPreviewError(null)
+    if (!hasNativeHost()) {
+      setOcrPreviewBusy(false)
+      setOcrPreviewResult({ lines: [], averageConfidence: 0 })
+      return
+    }
+
+    ocrPreviewSequenceRef.current += 1
+    const requestId = `ocr-preview-${Date.now()}-${ocrPreviewSequenceRef.current}`
+    ocrPreviewRequestRef.current = requestId
+    setOcrPreviewBusy(true)
+    postToHost('ocr:preview', { requestId, timeSeconds, ...normalizeOcrRegion(region) })
+  }
+
+  const openOcrRegionSelector = () => {
+    setPlaying(false)
+    setPlaybackActive(false)
+    setOcrPreviewBusy(false)
+    setOcrPreviewResult(null)
+    setOcrPreviewError(null)
+    ocrPreviewRequestRef.current = null
+    setOcrRegionSelectorOpen(true)
+  }
+
   if (authState.status !== 'authenticated' || !authState.account || !authState.entitlements) {
     return (
-      <AuthScreen
-        authState={authState}
-        registrationState={registrationState}
-        initialMode={authPreviewMode === 'register' || authPreviewMode === 'otp' ? 'register' : 'login'}
-        maximized={maximized}
-        onLogin={(email, password) => {
+      <>
+        <AuthScreen
+          authState={authState}
+          registrationState={registrationState}
+          initialMode={authPreviewMode === 'register' || authPreviewMode === 'otp' ? 'register' : 'login'}
+          maximized={maximized}
+          onLogin={(email, password) => {
           if (hasNativeHost()) {
             postToHost('auth:login', { email, password })
             return
@@ -1430,9 +2187,11 @@ function App() {
           }))
           if (hasNativeHost()) postToHost('auth:register:resend', { challengeId })
         }}
-        onResetRegistration={() => setRegistrationState(emptyRegistrationState)}
-        onRetry={() => postToHost('auth:refresh')}
-      />
+          onResetRegistration={() => setRegistrationState(emptyRegistrationState)}
+          onRetry={() => postToHost('auth:refresh')}
+        />
+        {updateUi}
+      </>
     )
   }
 
@@ -1454,13 +2213,22 @@ function App() {
         }}
         onOpenVideo={openVideo}
         onExportVideo={() => {
+          if (audioSettings.vietnameseVoiceEnabled && currentProject?.voicePlaybackStale) {
+            notify(
+              'Giọng Việt cần tạo lại',
+              'Bạn vẫn có thể nghe bản cũ để kiểm tra, nhưng cần tạo giọng lại trước khi xuất video.',
+              'warning',
+            )
+            return
+          }
           if ((!sourceAudioAvailable || !audioSettings.originalAudioEnabled)
-            && (!voiceTrackAvailable || !audioSettings.vietnameseVoiceEnabled)) {
+            && (!voiceTrackAvailable || !audioSettings.vietnameseVoiceEnabled)
+            && (!backgroundMusicAvailable || !backgroundMusicSettings.enabled)) {
             notify(
               'Chưa có track âm thanh đang bật',
               voiceTrackAvailable
-                ? 'Hãy bật Âm gốc hoặc Giọng Việt trước khi xuất video.'
-                : 'Hãy tạo giọng Việt hoặc bật lại Âm gốc trước khi xuất video.',
+                ? 'Hãy bật Âm gốc, Giọng Việt hoặc Nhạc nền trước khi xuất video.'
+                : 'Hãy tạo giọng Việt, chọn Nhạc nền hoặc bật lại Âm gốc trước khi xuất video.',
               'warning',
             )
             return
@@ -1475,8 +2243,51 @@ function App() {
           account={authState.account}
           entitlements={authState.entitlements}
           history={authState.history}
-          onRefresh={() => postToHost('auth:refresh')}
+          ffmpegStatus={ffmpegStatus}
+          ffmpegProgress={ffmpegProgress}
+          plans={purchasePlans}
+          plansLoading={purchasePlansLoading}
+          purchaseBusy={purchaseBusy}
+          onRefresh={() => {
+            postToHost('auth:refresh')
+            loadPurchasePlans()
+          }}
           onLogout={() => postToHost('auth:logout')}
+          onManageFfmpeg={() => {
+            if (jobBusy || importState.active) {
+              notify('Công cụ video đang được sử dụng', 'Hãy chờ tác vụ video hiện tại hoàn tất trước khi cài lại FFmpeg.', 'warning')
+              return
+            }
+            setFfmpegForce(ffmpegStatus.ready)
+            setFfmpegPendingFileName(null)
+            setFfmpegError(null)
+            setFfmpegDialogOpen(true)
+          }}
+          onSelectFfmpegFolder={() => {
+            if (jobBusy || importState.active) {
+              notify('Công cụ video đang được sử dụng', 'Hãy chờ tác vụ video hiện tại hoàn tất trước khi đổi thư mục FFmpeg.', 'warning')
+              return
+            }
+            postToHost('ffmpeg:folder:select')
+          }}
+          onOpenFfmpegFolder={() => postToHost('ffmpeg:folder:open')}
+          onPurchasePlan={(selectedPlan) => {
+            const currentAttempt = purchaseAttempt.current
+            const idempotencyKey = currentAttempt?.planCode === selectedPlan.code
+              ? currentAttempt.idempotencyKey
+              : typeof crypto.randomUUID === 'function'
+                ? crypto.randomUUID()
+                : `purchase-${Date.now()}-${Math.random().toString(16).slice(2)}`
+            purchaseAttempt.current = { planCode: selectedPlan.code, idempotencyKey }
+            setPurchaseBusy(true)
+            setPurchaseError(null)
+            purchaseSuccessOrder.current = null
+            postToHost('purchase:checkout:create', {
+              planCode: selectedPlan.code,
+              expectedPriceAmount: selectedPlan.priceAmount,
+              idempotencyKey,
+            })
+          }}
         />
       ) : activeNav === 'voice' || activeNav === 'library' ? (
         <VoiceWorkspace
@@ -1485,6 +2296,7 @@ function App() {
           segments={segments}
           busy={projectBusy || subtitleBusy || jobBusy}
           downloadPercent={modelDownloadPercent}
+          downloadMessage={modelDownloadMessage}
           storage={currentProject?.aiStorage ?? null}
           onSave={updateVoiceSettings}
           onSaveFptCredential={updateFptVoiceCredential}
@@ -1509,6 +2321,13 @@ function App() {
           }}
         />
       ) : (
+        <EditorErrorBoundary
+          resetKey={currentProject?.projectId ?? 'empty-project'}
+          onOpenProjects={() => {
+            setProjectBusy(false)
+            setProjectDialogOpen(true)
+          }}
+        >
         <main
           ref={editorLayoutRef}
           id="editor-workspace"
@@ -1516,9 +2335,12 @@ function App() {
           style={editorLayoutStyle}
         >
         <div ref={workspaceGridRef} className="workspace-grid" style={workspaceGridStyle}>
+          <DockablePanel panelId="settings" title="Thiết lập" defaultWidth={520} defaultHeight={720} onDetachedChange={handlePanelDetachedChange}>
           <SettingsPanel
             sourceLanguageCode={currentProject?.sourceLanguageCode ?? 'auto'}
             ocrLanguageCode={currentProject?.settings?.ocrLanguageCode ?? 'auto'}
+            ocrRegion={ocrRegion}
+            ocrProcessingProfile={currentProject?.settings?.ocrProcessingProfile ?? 'BALANCED'}
             translationSettings={currentProject?.settings?.translation ?? defaultTranslationSettings}
             subtitleCount={segments.length}
             subtitleRemoval={subtitleRemoval}
@@ -1537,8 +2359,12 @@ function App() {
             pipelineJob={currentProject?.jobs.at(-1) ?? null}
             modelDownloadPercent={modelDownloadPercent}
             jobBusy={jobBusy}
-            onLanguageSettingsChange={(sourceLanguageCode, ocrLanguageCode) => {
-              postToHost('project:settings:update', { sourceLanguageCode, ocrLanguageCode })
+            onLanguageSettingsChange={(sourceLanguageCode, ocrLanguageCode, ocrProcessingProfile) => {
+              postToHost('project:settings:update', {
+                sourceLanguageCode,
+                ocrLanguageCode,
+                ocrProcessingProfile,
+              })
             }}
             onTranslationSettingsChange={(settings, apiKey, clearApiKey) => {
               if (hasNativeHost()) {
@@ -1563,18 +2389,23 @@ function App() {
             }}
             onSubtitleRemovalChange={updateSubtitleRemoval}
             onSubtitleStyleChange={updateSubtitleStyle}
+            onSelectOcrRegion={openOcrRegionSelector}
             onPrepareAudio={() => {
               setJobBusy(true)
               postToHost('job:audio:prepare')
             }}
             onTranscribe={() => {
+              const activeTrack = currentProject?.subtitleTracks.find((track) => track.isActive)
+              if (activeTrack
+                && activeTrack.source !== 'WHISPER_LOCAL'
+                && (activeTrack.translatedCount > 0 || activeTrack.voicedCueCount > 0)
+                && !window.confirm(
+                  `Chuyển sang nhận dạng giọng nói bằng Whisper?\n\nBản dịch và giọng của “${activeTrack.displayName}” vẫn được giữ lại và có thể chọn lại sau.`,
+                )) return
               setJobBusy(true)
               postToHost('job:transcribe')
             }}
-            onOcr={() => {
-              setJobBusy(true)
-              postToHost('job:ocr')
-            }}
+            onOcr={openOcrRegionSelector}
             onPauseJob={(jobId) => {
               setJobBusy(true)
               postToHost('job:pause', { jobId })
@@ -1597,8 +2428,11 @@ function App() {
               postToHost('job:cancel', { jobId })
             }}
           />
+          </DockablePanel>
           <LayoutSeparator
             orientation="vertical"
+            className="layout-resizer--settings-panel"
+            active={workspaceLayout.settingsSeparatorVisible}
             label="Điều chỉnh chiều rộng bảng thiết lập"
             value={layoutSizes.settingsWidth}
             min={minSettingsWidth}
@@ -1606,6 +2440,7 @@ function App() {
             onPointerDown={(event) => beginResize('settings', event)}
             onKeyDown={(event) => resizeWithKeyboard('settings', event)}
           />
+          <DockablePanel panelId="preview" title="Xem trước video" defaultWidth={900} defaultHeight={680} onDetachedChange={handlePanelDetachedChange}>
           <PreviewPanel
             video={video}
             busy={subtitleBusy || jobBusy}
@@ -1617,6 +2452,15 @@ function App() {
             voiceAudioEnabled={audioSettings.vietnameseVoiceEnabled && voicePreviewAvailable}
             voiceVolume={audioSettings.vietnameseVoiceVolumePercent}
             voicePlaybackUrl={currentProject?.voicePlaybackUrl ?? null}
+            backgroundMusic={currentProject?.backgroundMusic ?? null}
+            backgroundMusicEnabled={backgroundMusicSettings.enabled}
+            backgroundMusicVolume={backgroundMusicSettings.volumePercent}
+            backgroundMusicLoopEnabled={backgroundMusicSettings.loopEnabled}
+            backgroundMusicStartSeconds={backgroundMusicSettings.startSeconds}
+            backgroundMusicTrimStartSeconds={backgroundMusicSettings.trimStartSeconds}
+            backgroundMusicFadeInSeconds={backgroundMusicSettings.fadeInSeconds}
+            backgroundMusicFadeOutSeconds={backgroundMusicSettings.fadeOutSeconds}
+            backgroundMusicDuckingEnabled={backgroundMusicSettings.duckingEnabled}
             vietnameseSubtitlesEnabled={vietnameseSubtitlesEnabled}
             subtitleText={segments.find((segment) => (
               currentTime >= segment.start && currentTime < segment.end
@@ -1626,9 +2470,14 @@ function App() {
             videoTransform={videoTransform}
             onTogglePlay={togglePlayback}
             onTimeUpdate={setCurrentTime}
-            onPlaybackEnded={() => setPlaying(false)}
+            onPlaybackStateChange={handlePlaybackStateChange}
+            onPlaybackEnded={() => {
+              setPlaybackActive(false)
+              setPlaying(false)
+            }}
             onPlaybackError={handlePlaybackError}
             onVoicePlaybackError={handleVoicePlaybackError}
+            onBackgroundMusicPlaybackError={handleBackgroundMusicPlaybackError}
             onVietnameseSubtitlesEnabledChange={updateVietnameseSubtitlesEnabled}
             onOpenVideo={openVideo}
             onDropVideo={loadBrowserFile}
@@ -1636,8 +2485,11 @@ function App() {
             onSubtitleStyleChange={updateSubtitleStyle}
             onVideoTransformChange={updateVideoTransform}
           />
+          </DockablePanel>
           <LayoutSeparator
             orientation="vertical"
+            className="layout-resizer--subtitles-panel"
+            active={workspaceLayout.subtitlesSeparatorVisible}
             label="Điều chỉnh chiều rộng danh sách phụ đề"
             value={layoutSizes.subtitleWidth}
             min={minSubtitleWidth}
@@ -1645,13 +2497,23 @@ function App() {
             onPointerDown={(event) => beginResize('subtitles', event)}
             onKeyDown={(event) => resizeWithKeyboard('subtitles', event)}
           />
+          <DockablePanel panelId="subtitles" title="Phụ đề và thuộc tính" defaultWidth={560} defaultHeight={720} onDetachedChange={handlePanelDetachedChange}>
           <SubtitlePanel
+            key={currentProject?.projectId ?? 'empty-project'}
             segments={segments}
+            tracks={currentProject?.subtitleTracks ?? []}
+            activeTrackId={currentProject?.activeSubtitleTrackId ?? null}
             selectedId={selectedSegmentId}
             onSelect={(id) => {
               setSelectedSegmentId(id)
               const segment = segments.find((item) => item.id === id)
-              if (segment) setCurrentTime(segment.start)
+              if (segment) {
+                setCurrentTime(segment.start)
+                setTimelineFocusRequest((current) => ({
+                  sequence: (current?.sequence ?? 0) + 1,
+                  timeSeconds: segment.start,
+                }))
+              }
             }}
             busy={subtitleBusy || jobBusy}
             onImportSrt={() => {
@@ -1669,14 +2531,28 @@ function App() {
             onSynthesizeVoice={() => {
               openVoiceSelection()
             }}
+            onActivateTrack={(trackId) => {
+              const target = currentProject?.subtitleTracks.find((track) => track.trackId === trackId)
+              const current = currentProject?.subtitleTracks.find((track) => track.isActive)
+              if (!target || target.trackId === current?.trackId) return
+              const confirmed = window.confirm(
+                `Chuyển sang “${target.displayName}”?\n\nBản dịch và giọng của “${current?.displayName ?? 'nguồn hiện tại'}” vẫn được giữ lại, nhưng chỉ dữ liệu thuộc nguồn mới được hiển thị và dùng để xuất video.`,
+              )
+              if (!confirmed) return
+              setSubtitleBusy(true)
+              postToHost('subtitle-track:activate', { trackId })
+            }}
             onUpdateSegment={updateSubtitleSegment}
             voices={currentProject?.settings.voice.voices ?? []}
             onUpdateVoice={updateSubtitleVoice}
           />
+          </DockablePanel>
         </div>
 
         <LayoutSeparator
           orientation="horizontal"
+          className="layout-resizer--timeline-panel"
+          active={!timelinePanelDetached}
           label="Điều chỉnh chiều cao timeline"
           value={layoutSizes.timelineHeight}
           min={minTimelineHeight}
@@ -1685,12 +2561,14 @@ function App() {
           onKeyDown={(event) => resizeWithKeyboard('timeline', event)}
         />
 
+        <DockablePanel panelId="timeline" title="Timeline" defaultWidth={1180} defaultHeight={460} onDetachedChange={handlePanelDetachedChange}>
         <Timeline
           video={video}
           flipHorizontal={videoTransform.flipHorizontal}
           flipVertical={videoTransform.flipVertical}
           segments={segments}
           playing={playing}
+          playbackActive={video?.playbackUrl ? playbackActive : playing}
           currentTime={currentTime}
           playbackRate={playbackRate}
           sourceAudioEnabled={audioSettings.originalAudioEnabled}
@@ -1698,9 +2576,20 @@ function App() {
           sourceAudioAvailable={sourceAudioAvailable}
           voiceAudioEnabled={audioSettings.vietnameseVoiceEnabled}
           voiceVolume={audioSettings.vietnameseVoiceVolumePercent}
-          voiceAudioAvailable={voiceTrackAvailable}
+          voiceAudioAvailable={voicePreviewAvailable}
+          voiceAudioStale={currentProject?.voicePlaybackStale ?? false}
+          backgroundMusic={currentProject?.backgroundMusic ?? null}
+          backgroundMusicEnabled={backgroundMusicSettings.enabled}
+          backgroundMusicVolume={backgroundMusicSettings.volumePercent}
+          backgroundMusicLoopEnabled={backgroundMusicSettings.loopEnabled}
+          backgroundMusicStartSeconds={backgroundMusicSettings.startSeconds}
+          backgroundMusicTrimStartSeconds={backgroundMusicSettings.trimStartSeconds}
+          backgroundMusicFadeInSeconds={backgroundMusicSettings.fadeInSeconds}
+          backgroundMusicFadeOutSeconds={backgroundMusicSettings.fadeOutSeconds}
+          backgroundMusicDuckingEnabled={backgroundMusicSettings.duckingEnabled}
           selectedId={selectedSegmentId}
-          busy={subtitleBusy || jobBusy}
+          focusRequest={timelineFocusRequest}
+          busy={subtitleBusy || jobBusy || backgroundMusicBusy}
           onTogglePlay={togglePlayback}
           onSeek={setCurrentTime}
           onPlaybackRateChange={setPlaybackRate}
@@ -1720,8 +2609,33 @@ function App() {
             ...audioSettings,
             vietnameseVoiceVolumePercent: volume,
           })}
+          onSelectBackgroundMusic={() => {
+            if (!hasNativeHost()) {
+              notify('Chỉ dùng trong ứng dụng', 'Hãy mở bản desktop để chọn file nhạc nền.', 'warning')
+              return
+            }
+            setBackgroundMusicBusy(true)
+            postToHost('background-music:select')
+          }}
+          onRemoveBackgroundMusic={() => {
+            if (backgroundMusicSettingsSaveTimer.current !== null) {
+              window.clearTimeout(backgroundMusicSettingsSaveTimer.current)
+              backgroundMusicSettingsSaveTimer.current = null
+            }
+            setBackgroundMusicBusy(true)
+            postToHost('background-music:remove')
+          }}
+          onBackgroundMusicSettingsChange={updateBackgroundMusicSettings}
           onSelectSegment={setSelectedSegmentId}
           onUpdateSegment={updateSubtitleSegment}
+          onUpdateVoiceBoundary={(previousCueId, nextCueId, mode) => {
+            setSubtitleBusy(true)
+            postToHost('timeline:voice-boundary:update', {
+              previousCueId,
+              nextCueId,
+              mode,
+            })
+          }}
           onSplitCue={(id, positionSeconds) => {
             const segment = segments.find((item) => item.id === id)
             if (!segment) return
@@ -1749,7 +2663,9 @@ function App() {
           }}
           onNotify={notify}
         />
+        </DockablePanel>
         </main>
+        </EditorErrorBoundary>
       )}
 
       <input
@@ -1765,6 +2681,52 @@ function App() {
         }}
       />
 
+      <OcrRegionSelector
+        open={ocrRegionSelectorOpen}
+        video={video}
+        initialRegion={ocrRegion}
+        initialTime={currentTime}
+        videoTransform={videoTransform}
+        previewBusy={ocrPreviewBusy}
+        canStart={canStartOcrJob}
+        previewResult={ocrPreviewResult}
+        previewError={ocrPreviewError}
+        onPreview={requestOcrPreview}
+        onCancel={() => {
+          ocrPreviewRequestRef.current = null
+          setOcrRegionSelectorOpen(false)
+          setOcrPreviewBusy(false)
+          setOcrPreviewResult(null)
+          setOcrPreviewError(null)
+        }}
+        onSave={(region) => {
+          updateOcrRegion(region)
+          setOcrRegionSelectorOpen(false)
+          setOcrPreviewResult(null)
+          setOcrPreviewError(null)
+          notify('Đã lưu vùng OCR', 'Lần quét OCR tiếp theo sẽ chỉ xử lý phần khung đã chọn.', 'success')
+        }}
+        onStart={(region) => {
+          if (!canStartOcrJob) return
+          const activeTrack = currentProject?.subtitleTracks.find((track) => track.isActive)
+          if (activeTrack
+            && activeTrack.source !== 'PADDLE_OCR_LOCAL'
+            && (activeTrack.translatedCount > 0 || activeTrack.voicedCueCount > 0)
+            && !window.confirm(
+              `Chuyển sang nhận dạng phụ đề cứng bằng OCR?\n\nBản dịch và giọng của “${activeTrack.displayName}” vẫn được giữ lại và có thể chọn lại sau. OCR chỉ tạo transcript mới, chưa dịch sang tiếng Việt.`,
+            )) return
+          const normalized = normalizeOcrRegion(region)
+          updateOcrRegion(normalized, false)
+          ocrPreviewRequestRef.current = null
+          setOcrRegionSelectorOpen(false)
+          setOcrPreviewBusy(false)
+          setOcrPreviewResult(null)
+          setOcrPreviewError(null)
+          setJobBusy(true)
+          postToHost('job:ocr', { ocrRegion: normalized })
+        }}
+      />
+
       <ProjectDialog
         open={projectDialogOpen}
         projects={projects}
@@ -1775,19 +2737,51 @@ function App() {
           if (!projectBusy) setProjectDialogOpen(false)
         }}
         onCreate={(name) => {
-          setProjectBusy(true)
-          setProjectError(null)
-          if (hasNativeHost()) postToHost('project:create', { name })
+          startProjectOperation('project:create', { name })
         }}
         onOpen={(projectId) => {
-          setProjectBusy(true)
-          setProjectError(null)
-          if (hasNativeHost()) postToHost('project:open', { projectId })
+          startProjectOperation('project:open', { projectId })
         }}
         onRename={(name) => {
-          setProjectBusy(true)
-          setProjectError(null)
-          if (hasNativeHost()) postToHost('project:rename', { name })
+          startProjectOperation('project:rename', { name })
+        }}
+      />
+
+      {purchaseCheckout ? (
+        <PurchasePaymentModal
+          checkout={purchaseCheckout}
+          pollPending={purchasePollPending}
+          error={purchaseError}
+          onPoll={pollPurchaseStatus}
+          onClose={() => {
+            if (purchaseCheckout.isPaid
+              || purchaseCheckout.isExpired
+              || parseServerUtcTimestamp(purchaseCheckout.expiresAtUtc) <= Date.now()) {
+              purchaseAttempt.current = null
+            }
+            setPurchaseCheckout(null)
+            setPurchasePollPending(false)
+            setPurchaseError(null)
+          }}
+        />
+      ) : null}
+
+      <FfmpegSetupDialog
+        open={ffmpegDialogOpen}
+        status={ffmpegStatus}
+        progress={ffmpegProgress}
+        error={ffmpegError}
+        pendingFileName={ffmpegPendingFileName}
+        force={ffmpegForce}
+        onInstall={() => {
+          setFfmpegError(null)
+          postToHost('ffmpeg:install', { force: ffmpegForce })
+        }}
+        onSelectFolder={() => postToHost('ffmpeg:folder:select')}
+        onCancel={() => {
+          postToHost('ffmpeg:install:cancel')
+          setFfmpegDialogOpen(false)
+          setFfmpegError(null)
         }}
       />
 
@@ -1835,6 +2829,7 @@ function App() {
         previewBusy={voicePreviewBusy}
         previewAudioDataUrl={voicePreviewDataUrl}
         downloadPercent={modelDownloadPercent}
+        downloadMessage={modelDownloadMessage}
         onClose={() => {
           if (!projectBusy && !jobBusy && !voicePreviewBusy) {
             setVoiceSelectionOpen(false)
@@ -1869,6 +2864,8 @@ function App() {
           })
         }}
       />
+
+      {updateUi}
 
       <div className="toast-region" aria-live="polite" aria-atomic="false">
         {toasts.map((toast) => (

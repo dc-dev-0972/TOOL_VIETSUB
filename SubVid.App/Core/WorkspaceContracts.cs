@@ -32,6 +32,7 @@ public sealed record DesktopProjectState(
     DesktopVideoInfo? Video,
     string? VoicePlaybackUrl,
     bool VoicePlaybackStale,
+    DesktopBackgroundMusicInfo? BackgroundMusic,
     Guid? ActiveSubtitleTrackId,
     IReadOnlyList<DesktopSubtitleTrackInfo> SubtitleTracks,
     IReadOnlyList<DesktopSubtitleCue> Subtitles,
@@ -62,6 +63,8 @@ public sealed record DesktopAiStorageInfo(
 public sealed record DesktopProjectSettings(
     string SpeechModel,
     string OcrLanguageCode,
+    DesktopOcrRegion OcrRegion,
+    string OcrProcessingProfile,
     string TranslationModelId,
     DesktopTranslationSettings Translation,
     DesktopVoiceSettings Voice,
@@ -69,6 +72,14 @@ public sealed record DesktopProjectSettings(
     double OriginalAudioVolumePercent,
     bool VietnameseVoiceEnabled,
     double VietnameseVoiceVolumePercent,
+    bool BackgroundMusicEnabled,
+    double BackgroundMusicVolumePercent,
+    bool BackgroundMusicLoopEnabled,
+    double BackgroundMusicStartSeconds,
+    double BackgroundMusicTrimStartSeconds,
+    double BackgroundMusicFadeInSeconds,
+    double BackgroundMusicFadeOutSeconds,
+    bool BackgroundMusicDuckingEnabled,
     bool VietnameseSubtitlesEnabled,
     bool FlipHorizontal,
     bool FlipVertical,
@@ -80,6 +91,28 @@ public sealed record DesktopProjectSettings(
     double OriginalSubtitleRegionHeight,
     IReadOnlyList<DesktopSubtitleRemovalRegion> OriginalSubtitleRemovalRegions,
     DesktopSubtitleStyleSettings SubtitleStyle);
+
+public sealed record DesktopBackgroundMusicInfo(
+    Guid MediaId,
+    string FileName,
+    long SizeBytes,
+    double DurationSeconds,
+    string? AudioCodec,
+    string PlaybackUrl);
+
+public sealed record DesktopOcrRegion(
+    double X,
+    double Y,
+    double Width,
+    double Height);
+
+public sealed record DesktopOcrPreviewResult(
+    IReadOnlyList<DesktopOcrPreviewLine> Lines,
+    double AverageConfidence);
+
+public sealed record DesktopOcrPreviewLine(
+    string Text,
+    double Confidence);
 
 public sealed record DesktopSubtitleRemovalRegion(
     string Id,

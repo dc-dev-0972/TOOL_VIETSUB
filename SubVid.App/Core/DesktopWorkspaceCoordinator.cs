@@ -5,6 +5,7 @@ using SubVid.App.Media;
 using SubVid.App.Usage;
 using SubVid.App.Subtitles;
 using SubVid.App.Translation;
+using OpenCvSharp;
 
 namespace SubVid.App.Core;
 
@@ -12,6 +13,7 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
 {
     public const string PlaybackUrl = "https://media.subvid.local/video";
     public const string VoicePlaybackUrl = "https://media.subvid.local/voice";
+    public const string BackgroundMusicPlaybackUrl = "https://media.subvid.local/background-music";
     public const int MaxSubtitleRemovalRegions = 10;
     private readonly AuthSessionManager _auth;
     private readonly AppPaths _paths = new();
@@ -20,6 +22,8 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
     private readonly QuotaProtectedJobService _quotaJobs;
     private readonly SrtService _subtitles;
     private LocalModelManager _models;
+    private WhisperLocalSpeechRecognizer _speechRecognizer;
+    private readonly PaddleOcrRecognizerPool _ocrRecognizerPool;
     private LocalAiRuntimeProvisioner _runtimeProvisioner;
     private VieNeuRuntimeProvisioner _vieNeuRuntimeProvisioner;
     private readonly AiStorageService _aiStorage;
@@ -42,6 +46,8 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
             _projects);
         _subtitles = new SrtService(_paths, _projects);
         _models = new LocalModelManager(_paths);
+        _speechRecognizer = new WhisperLocalSpeechRecognizer(_models);
+        _ocrRecognizerPool = new PaddleOcrRecognizerPool();
         _runtimeProvisioner = new LocalAiRuntimeProvisioner(_paths);
         _vieNeuRuntimeProvisioner = new VieNeuRuntimeProvisioner(_paths);
         _aiStorage = new AiStorageService(_paths);
@@ -151,6 +157,7 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
     public async Task<DesktopProjectState> UpdateLanguageSettingsAsync(
         string sourceLanguageCode,
         string ocrLanguageCode,
+        string? ocrProcessingProfile,
         CancellationToken cancellationToken)
     {
         var manifest = RequireProject();
@@ -164,6 +171,8 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
         manifest.TargetLanguageCode = "vi";
         manifest.Settings.TranslationTarget = "vi";
         manifest.Settings.OcrLanguageCode = ocrSetting;
+        manifest.Settings.OcrProcessingProfile = OcrProcessingProfiles.Normalize(
+            ocrProcessingProfile ?? manifest.Settings.OcrProcessingProfile);
         if (TranslationProviders.Normalize(manifest.Settings.TranslationProvider) == TranslationProviders.Local)
         {
             manifest.Settings.TranslationModelId = sourceLanguage is null
@@ -442,6 +451,79 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
         return Map(manifest);
     }
 
+    public async Task<DesktopProjectState> UpdateBackgroundMusicSettingsAsync(
+        bool enabled,
+        double volumePercent,
+        bool loopEnabled,
+        double startSeconds,
+        double trimStartSeconds,
+        double fadeInSeconds,
+        double fadeOutSeconds,
+        bool duckingEnabled,
+        CancellationToken cancellationToken)
+    {
+        var manifest = RequireProject();
+        var music = BackgroundMusicService.Find(manifest);
+        if (enabled && music is null)
+        {
+            throw new InvalidOperationException("Hãy chọn file nhạc nền trước khi bật track nhạc.");
+        }
+
+        if (!IsValidVolume(volumePercent)
+            || !IsFiniteInRange(startSeconds, 0, 24 * 60 * 60)
+            || !IsFiniteInRange(trimStartSeconds, 0, 24 * 60 * 60)
+            || !IsFiniteInRange(fadeInSeconds, 0, 30)
+            || !IsFiniteInRange(fadeOutSeconds, 0, 30))
+        {
+            throw new InvalidOperationException("Thiết lập nhạc nền không hợp lệ.");
+        }
+
+        if (music is not null
+            && music.Metadata.DurationSeconds > 0
+            && trimStartSeconds >= music.Metadata.DurationSeconds)
+        {
+            throw new InvalidOperationException("Điểm cắt đầu phải nhỏ hơn thời lượng file nhạc.");
+        }
+
+        manifest.Settings.BackgroundMusicEnabled = enabled;
+        manifest.Settings.BackgroundMusicVolumePercent = volumePercent;
+        manifest.Settings.BackgroundMusicLoopEnabled = loopEnabled;
+        manifest.Settings.BackgroundMusicStartSeconds = startSeconds;
+        manifest.Settings.BackgroundMusicTrimStartSeconds = trimStartSeconds;
+        manifest.Settings.BackgroundMusicFadeInSeconds = fadeInSeconds;
+        manifest.Settings.BackgroundMusicFadeOutSeconds = fadeOutSeconds;
+        manifest.Settings.BackgroundMusicDuckingEnabled = duckingEnabled;
+        await _session!.FlushAsync(cancellationToken);
+        return Map(manifest);
+    }
+
+    public async Task<DesktopProjectState> ImportBackgroundMusicAsync(
+        string sourcePath,
+        CancellationToken cancellationToken)
+    {
+        var manifest = RequireProject();
+        var service = new BackgroundMusicService(
+            _paths,
+            _projects,
+            new FfprobeMediaInspector(_paths));
+        await service.ImportAsync(manifest, sourcePath, cancellationToken);
+        await _session!.FlushAsync(cancellationToken);
+        return Map(manifest);
+    }
+
+    public async Task<DesktopProjectState> RemoveBackgroundMusicAsync(
+        CancellationToken cancellationToken)
+    {
+        var manifest = RequireProject();
+        var service = new BackgroundMusicService(
+            _paths,
+            _projects,
+            new FfprobeMediaInspector(_paths));
+        await service.RemoveAsync(manifest, cancellationToken);
+        await _session!.FlushAsync(cancellationToken);
+        return Map(manifest);
+    }
+
     public async Task<DesktopProjectState> UpdateVoiceSettingsAsync(
         string defaultVoiceId,
         IReadOnlyDictionary<string, string> speakerVoiceIds,
@@ -635,10 +717,12 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
             progress,
             cancellationToken);
 
+        _speechRecognizer.Dispose();
         _models.Dispose();
         _runtimeProvisioner.Dispose();
         _vieNeuRuntimeProvisioner.Dispose();
         _models = new LocalModelManager(_paths);
+        _speechRecognizer = new WhisperLocalSpeechRecognizer(_models);
         _runtimeProvisioner = new LocalAiRuntimeProvisioner(_paths);
         _vieNeuRuntimeProvisioner = new VieNeuRuntimeProvisioner(_paths);
         return Map(manifest);
@@ -661,6 +745,9 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
 
     private static bool IsValidVolume(double value) =>
         double.IsFinite(value) && value >= 0 && value <= 100;
+
+    private static bool IsFiniteInRange(double value, double minimum, double maximum) =>
+        double.IsFinite(value) && value >= minimum && value <= maximum;
 
     private static bool IsValidSubtitleRegion(double x, double y, double width, double height) =>
         double.IsFinite(x)
@@ -820,6 +907,87 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
             cancellationToken);
         await _session!.FlushAsync(cancellationToken);
         return Map(manifest);
+    }
+
+    public async Task<DesktopProjectState> UpdateOcrRegionAsync(
+        OcrRegionSettings region,
+        CancellationToken cancellationToken)
+    {
+        if (!OcrRegionResolver.IsValid(region))
+        {
+            throw new InvalidOperationException(
+                "Vùng quét OCR phải nằm hoàn toàn bên trong khung hình.");
+        }
+
+        var manifest = RequireProject();
+        manifest.Settings.OcrRegion = OcrRegionResolver.Normalize(region);
+        await _session!.FlushAsync(cancellationToken);
+        return Map(manifest);
+    }
+
+    public async Task<DesktopOcrPreviewResult> PreviewOcrAsync(
+        double timeSeconds,
+        OcrRegionSettings region,
+        CancellationToken cancellationToken)
+    {
+        var manifest = RequireProject();
+        var source = manifest.SourceVideo
+            ?? throw new InvalidOperationException("Hãy nhập video trước khi quét thử OCR.");
+        if (!double.IsFinite(timeSeconds) || timeSeconds < 0
+            || timeSeconds > source.Metadata.DurationSeconds + 0.001)
+        {
+            throw new InvalidOperationException("Thời điểm quét thử OCR không hợp lệ.");
+        }
+        if (!OcrRegionResolver.IsValid(region))
+        {
+            throw new InvalidOperationException("Vùng quét thử OCR không hợp lệ.");
+        }
+
+        var language = LocalLanguageCodes.NormalizeSource(manifest.Settings.OcrLanguageCode)
+            ?? LocalLanguageCodes.ResolveProjectSource(manifest)
+            ?? throw new LocalModelException(
+                "OCR_LANGUAGE_REQUIRED",
+                "Hãy chọn tiếng Trung hoặc tiếng Anh trước khi quét thử OCR.");
+        if (language is not ("en" or "zh"))
+        {
+            throw new LocalModelException(
+                "OCR_LANGUAGE_UNSUPPORTED",
+                "PaddleOCR hiện hỗ trợ phụ đề tiếng Trung hoặc tiếng Anh.");
+        }
+
+        var sourcePath = source.ImportMode == "COPY" && source.WorkspaceRelativePath is not null
+            ? _paths.GetProjectPath(manifest.ProjectId, source.WorkspaceRelativePath)
+            : Path.GetFullPath(source.OriginalPath);
+        var ffmpegPath = MediaToolLocator.Locate(_paths, "ffmpeg", "SUBVID_FFMPEG_PATH");
+        var reader = new FfmpegOcrFrameReader();
+        var filter = OcrJobExecutor.BuildVideoFilter(1, region);
+        await foreach (var encodedFrame in reader.ReadAsync(
+            ffmpegPath,
+            sourcePath,
+            filter,
+            Math.Min(timeSeconds, Math.Max(0, source.Metadata.DurationSeconds - 0.05)),
+            cancellationToken))
+        {
+            using var image = Cv2.ImDecode(encodedFrame, ImreadModes.Color);
+            if (image.Empty())
+            {
+                throw new LocalModelException("OCR_IMAGE_INVALID", "Khung hình quét thử OCR không hợp lệ.");
+            }
+
+            using var recognizer = _ocrRecognizerPool.Rent(language);
+            var lines = recognizer is ILocalOcrMatRecognizer matRecognizer
+                ? await matRecognizer.RecognizeAsync(image, cancellationToken)
+                : throw new LocalModelException(
+                    "OCR_MEMORY_INPUT_UNSUPPORTED",
+                    "Bộ nhận dạng OCR không hỗ trợ quét thử trực tiếp từ frame.");
+            return new DesktopOcrPreviewResult(
+                lines.Select(line => new DesktopOcrPreviewLine(line.Text, line.Confidence)).ToArray(),
+                lines.Count == 0 ? 0 : lines.Average(line => line.Confidence));
+        }
+
+        throw new LocalModelException(
+            "OCR_PREVIEW_FRAME_EMPTY",
+            "Không lấy được frame tại thời điểm đã chọn để quét thử OCR.");
     }
 
     public async Task<DesktopProjectState> ActivateSubtitleTrackAsync(
@@ -1062,7 +1230,7 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
                 _paths,
                 _projects,
                 manifest,
-                new WhisperLocalSpeechRecognizer(_models)),
+                _speechRecognizer),
             cancellationToken,
             new Dictionary<string, string>
             {
@@ -1072,7 +1240,9 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
         return Map(manifest);
     }
 
-    public async Task<DesktopProjectState> RunOcrAsync(CancellationToken cancellationToken)
+    public async Task<DesktopProjectState> RunOcrAsync(
+        OcrRegionSettings? selectedRegion,
+        CancellationToken cancellationToken)
     {
         var manifest = RequireProject();
         if (manifest.SourceVideo is null)
@@ -1080,6 +1250,14 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
             throw new InvalidOperationException("Hãy nhập video trước khi nhận dạng phụ đề cứng.");
         }
 
+        if (selectedRegion is not null)
+        {
+            if (!OcrRegionResolver.IsValid(selectedRegion))
+            {
+                throw new InvalidOperationException("Vùng quét OCR không hợp lệ.");
+            }
+            manifest.Settings.OcrRegion = OcrRegionResolver.Normalize(selectedRegion);
+        }
         manifest.Settings.OcrEnabled = true;
         var ocrLanguage = LocalLanguageCodes.NormalizeSource(manifest.Settings.OcrLanguageCode)
             ?? LocalLanguageCodes.ResolveProjectSource(manifest)
@@ -1101,18 +1279,32 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
             "PADDLE_OCR_LOCAL",
             ocrLanguage);
         SubtitleTrackResolver.Activate(manifest, ocrTrack.TrackId);
+        var ocrParameters = new Dictionary<string, string>
+        {
+            ["ocrLanguage"] = ocrLanguage,
+        };
+        OcrRegionResolver.WriteJobParameters(
+            ocrParameters,
+            OcrRegionResolver.Normalize(
+                manifest.Settings.OcrRegion,
+                manifest.Settings.OcrCropTopRatio));
+        OcrProcessingProfiles.WriteJobParameters(
+            ocrParameters,
+            manifest.Settings.OcrProcessingProfile);
         _ = await _quotaJobs.StartAsync(
             manifest,
             "OCR_LOCAL",
             "ocr.detect",
             ["OCR_EXTRACT_FRAMES", "OCR_RECOGNIZE"],
             EstimateMinutes(manifest),
-            new OcrJobExecutor(_paths, _projects, manifest, languageCode: ocrLanguage),
+            new OcrJobExecutor(
+                _paths,
+                _projects,
+                manifest,
+                recognizerFactory: () => _ocrRecognizerPool.Rent(ocrLanguage),
+                languageCode: ocrLanguage),
             cancellationToken,
-            new Dictionary<string, string>
-            {
-                ["ocrLanguage"] = ocrLanguage,
-            },
+            ocrParameters,
             ocrTrack);
         return Map(manifest);
     }
@@ -1349,7 +1541,9 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
         var includeOriginalAudio = manifest.Settings.OriginalAudioEnabled
             && manifest.SourceVideo.Metadata.HasAudio;
         var includeVietnameseVoice = manifest.Settings.VietnameseVoiceEnabled;
-        if (!includeOriginalAudio && !includeVietnameseVoice)
+        var includeBackgroundMusic = manifest.Settings.BackgroundMusicEnabled
+            && BackgroundMusicService.Find(manifest) is not null;
+        if (!includeOriginalAudio && !includeVietnameseVoice && !includeBackgroundMusic)
         {
             throw new InvalidOperationException("Hãy bật Âm gốc hoặc Giọng Việt trước khi xuất video.");
         }
@@ -1528,6 +1722,25 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
         return path;
     }
 
+    public string GetCurrentBackgroundMusicPath()
+    {
+        var manifest = RequireProject();
+        var music = BackgroundMusicService.Find(manifest)
+            ?? throw new FileNotFoundException("Dự án chưa có nhạc nền.");
+        if (string.IsNullOrWhiteSpace(music.WorkspaceRelativePath))
+        {
+            throw new FileNotFoundException("Nhạc nền không có đường dẫn hợp lệ.");
+        }
+
+        var path = _paths.GetProjectPath(manifest.ProjectId, music.WorkspaceRelativePath);
+        if (!File.Exists(path))
+        {
+            throw new FileNotFoundException("File nhạc nền không còn tồn tại.", path);
+        }
+
+        return path;
+    }
+
     public async Task CloseCurrentAsync(CancellationToken cancellationToken = default)
     {
         if (_session is null)
@@ -1693,25 +1906,25 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
                 break;
             case "TRANSLATE_LOCAL":
             case "TRANSLATE_CLOUD":
-            {
-                var sourceLanguage = job.Parameters.GetValueOrDefault("sourceLanguage")
-                    ?? LocalLanguageCodes.ResolveProjectSource(RequireProject())
-                    ?? throw new LocalModelException(
-                        "TRANSLATION_SOURCE_REQUIRED",
-                        "Không xác định được ngôn ngữ nguồn của job dịch.");
-                var providerId = job.Parameters.GetValueOrDefault("provider")
-                    ?? (job.JobType == "TRANSLATE_LOCAL"
-                        ? TranslationProviders.Local
-                        : RequireProject().Settings.TranslationProvider);
-                var fallback = bool.TryParse(job.Parameters.GetValueOrDefault("fallbackToLocal"), out var enabled)
-                    && enabled;
-                await EnsureTranslationDependenciesAsync(
-                    TranslationProviders.Normalize(providerId),
-                    sourceLanguage,
-                    fallback,
-                    cancellationToken);
-                break;
-            }
+                {
+                    var sourceLanguage = job.Parameters.GetValueOrDefault("sourceLanguage")
+                        ?? LocalLanguageCodes.ResolveProjectSource(RequireProject())
+                        ?? throw new LocalModelException(
+                            "TRANSLATION_SOURCE_REQUIRED",
+                            "Không xác định được ngôn ngữ nguồn của job dịch.");
+                    var providerId = job.Parameters.GetValueOrDefault("provider")
+                        ?? (job.JobType == "TRANSLATE_LOCAL"
+                            ? TranslationProviders.Local
+                            : RequireProject().Settings.TranslationProvider);
+                    var fallback = bool.TryParse(job.Parameters.GetValueOrDefault("fallbackToLocal"), out var enabled)
+                        && enabled;
+                    await EnsureTranslationDependenciesAsync(
+                        TranslationProviders.Normalize(providerId),
+                        sourceLanguage,
+                        fallback,
+                        cancellationToken);
+                    break;
+                }
             case "SYNTHESIZE_VOICE_LOCAL":
             case "SYNTHESIZE_VOICE_CLOUD":
                 if (job.JobType == "SYNTHESIZE_VOICE_CLOUD" && !_voiceCredentials.HasFptKey)
@@ -1774,12 +1987,14 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
                 _paths,
                 _projects,
                 manifest,
-                new WhisperLocalSpeechRecognizer(_models),
+                _speechRecognizer,
                 languageCode: job.Parameters.GetValueOrDefault("sourceLanguage")),
             "OCR_LOCAL" => new OcrJobExecutor(
                 _paths,
                 _projects,
                 manifest,
+                recognizerFactory: () => _ocrRecognizerPool.Rent(
+                    job.Parameters.GetValueOrDefault("ocrLanguage") ?? manifest.Settings.OcrLanguageCode),
                 languageCode: job.Parameters.GetValueOrDefault("ocrLanguage")),
             "TRANSLATE_LOCAL" or "TRANSLATE_CLOUD" => new TranslationJobExecutor(
                 _paths,
@@ -2042,6 +2257,16 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
         var voicePlaybackUrl = voiceTimeline is null
             ? null
             : $"{VoicePlaybackUrl}?v={voiceTimeline.MediaId:N}";
+        var backgroundMusic = BackgroundMusicService.Find(manifest);
+        var desktopBackgroundMusic = backgroundMusic is null
+            ? null
+            : new DesktopBackgroundMusicInfo(
+                backgroundMusic.MediaId,
+                backgroundMusic.FileName,
+                backgroundMusic.SizeBytes,
+                backgroundMusic.Metadata.DurationSeconds,
+                backgroundMusic.Metadata.AudioCodec,
+                $"{BackgroundMusicPlaybackUrl}?v={backgroundMusic.MediaId:N}");
         manifest.Settings.SpeakerVoiceIds ??= new(StringComparer.OrdinalIgnoreCase);
         var piperStatus = _models.GetStatuses()
             .Single(status => status.Id == PiperLocalVoiceSynthesizer.ModelId);
@@ -2113,6 +2338,8 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
             new DesktopProjectSettings(
                 manifest.Settings.SpeechModel,
                 LocalLanguageCodes.NormalizeSetting(manifest.Settings.OcrLanguageCode),
+                MapOcrRegion(manifest.Settings),
+                OcrProcessingProfiles.Normalize(manifest.Settings.OcrProcessingProfile),
                 translationModelId,
                 new DesktopTranslationSettings(
                     providerId,
@@ -2131,6 +2358,14 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
                 manifest.Settings.OriginalAudioVolumePercent,
                 manifest.Settings.VietnameseVoiceEnabled,
                 manifest.Settings.VietnameseVoiceVolumePercent,
+                manifest.Settings.BackgroundMusicEnabled,
+                manifest.Settings.BackgroundMusicVolumePercent,
+                manifest.Settings.BackgroundMusicLoopEnabled,
+                manifest.Settings.BackgroundMusicStartSeconds,
+                manifest.Settings.BackgroundMusicTrimStartSeconds,
+                manifest.Settings.BackgroundMusicFadeInSeconds,
+                manifest.Settings.BackgroundMusicFadeOutSeconds,
+                manifest.Settings.BackgroundMusicDuckingEnabled,
                 manifest.Settings.VietnameseSubtitlesEnabled,
                 manifest.Settings.FlipHorizontal,
                 manifest.Settings.FlipVertical,
@@ -2168,10 +2403,17 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
             video,
             voicePlaybackUrl,
             voiceTimeline?.IsStale ?? false,
+            desktopBackgroundMusic,
             manifest.ActiveSubtitleTrackId,
             subtitleTracks,
             subtitleCues,
             DesktopJobHistorySelector.Select(manifest.Jobs));
+    }
+
+    private static DesktopOcrRegion MapOcrRegion(ProjectSettings settings)
+    {
+        var region = OcrRegionResolver.Normalize(settings.OcrRegion, settings.OcrCropTopRatio);
+        return new DesktopOcrRegion(region.X, region.Y, region.Width, region.Height);
     }
 
     private static DesktopSubtitleTrackInfo MapSubtitleTrack(
@@ -2249,6 +2491,8 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
         CancelImport();
         await _jobs.DisposeAsync();
         await CloseCurrentAsync();
+        _speechRecognizer.Dispose();
+        _ocrRecognizerPool.Dispose();
         _models.Dispose();
         _runtimeProvisioner.Dispose();
         _vieNeuRuntimeProvisioner.Dispose();

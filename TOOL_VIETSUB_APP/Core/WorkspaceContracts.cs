@@ -1,3 +1,5 @@
+using TOOL_VIETSUB_APP.LocalAi;
+
 namespace TOOL_VIETSUB_APP.Core;
 
 public sealed record DesktopVideoInfo(
@@ -29,8 +31,27 @@ public sealed record DesktopProjectState(
     DesktopAiStorageInfo AiStorage,
     DesktopVideoInfo? Video,
     string? VoicePlaybackUrl,
+    bool VoicePlaybackStale,
+    DesktopBackgroundMusicInfo? BackgroundMusic,
+    Guid? ActiveSubtitleTrackId,
+    IReadOnlyList<DesktopSubtitleTrackInfo> SubtitleTracks,
     IReadOnlyList<DesktopSubtitleCue> Subtitles,
     IReadOnlyList<LocalJob> Jobs);
+
+public sealed record DesktopSubtitleTrackInfo(
+    Guid TrackId,
+    string DisplayName,
+    string Source,
+    string LanguageCode,
+    int Revision,
+    int CueCount,
+    int TranslatedCount,
+    int InvalidTranslationCount,
+    int VoicedCueCount,
+    bool HasVoiceTimeline,
+    bool VoiceTimelineStale,
+    string? LatestTranslationJobStatus,
+    bool IsActive);
 
 public sealed record DesktopAiStorageInfo(
     string RootPath,
@@ -42,6 +63,8 @@ public sealed record DesktopAiStorageInfo(
 public sealed record DesktopProjectSettings(
     string SpeechModel,
     string OcrLanguageCode,
+    DesktopOcrRegion OcrRegion,
+    string OcrProcessingProfile,
     string TranslationModelId,
     DesktopTranslationSettings Translation,
     DesktopVoiceSettings Voice,
@@ -49,6 +72,14 @@ public sealed record DesktopProjectSettings(
     double OriginalAudioVolumePercent,
     bool VietnameseVoiceEnabled,
     double VietnameseVoiceVolumePercent,
+    bool BackgroundMusicEnabled,
+    double BackgroundMusicVolumePercent,
+    bool BackgroundMusicLoopEnabled,
+    double BackgroundMusicStartSeconds,
+    double BackgroundMusicTrimStartSeconds,
+    double BackgroundMusicFadeInSeconds,
+    double BackgroundMusicFadeOutSeconds,
+    bool BackgroundMusicDuckingEnabled,
     bool VietnameseSubtitlesEnabled,
     bool FlipHorizontal,
     bool FlipVertical,
@@ -60,6 +91,28 @@ public sealed record DesktopProjectSettings(
     double OriginalSubtitleRegionHeight,
     IReadOnlyList<DesktopSubtitleRemovalRegion> OriginalSubtitleRemovalRegions,
     DesktopSubtitleStyleSettings SubtitleStyle);
+
+public sealed record DesktopBackgroundMusicInfo(
+    Guid MediaId,
+    string FileName,
+    long SizeBytes,
+    double DurationSeconds,
+    string? AudioCodec,
+    string PlaybackUrl);
+
+public sealed record DesktopOcrRegion(
+    double X,
+    double Y,
+    double Width,
+    double Height);
+
+public sealed record DesktopOcrPreviewResult(
+    IReadOnlyList<DesktopOcrPreviewLine> Lines,
+    double AverageConfidence);
+
+public sealed record DesktopOcrPreviewLine(
+    string Text,
+    double Confidence);
 
 public sealed record DesktopSubtitleRemovalRegion(
     string Id,
@@ -73,6 +126,12 @@ public sealed record DesktopVoiceSettings(
     IReadOnlyDictionary<string, string> SpeakerVoiceIds,
     IReadOnlyList<DesktopVoiceInfo> Voices,
     int Speed = 0,
+    double TimelineMaximumTempo = 1.20,
+    double TimelinePreferredTempo = 1.12,
+    int TimelineMaximumBorrowMilliseconds = 600,
+    bool TrimSilenceEnabled = true,
+    bool PhraseSynthesisEnabled = true,
+    bool TimelineSlowdownEnabled = false,
     bool FptApiKeyConfigured = false,
     int EstimatedCharacters = 0);
 
@@ -87,7 +146,8 @@ public sealed record DesktopVoiceInfo(
     string License,
     bool Installed,
     bool IsCloud = false,
-    bool RequiresInstall = true);
+    bool RequiresInstall = true,
+    string InstallState = LocalVoiceInstallStates.Missing);
 
 public sealed record DesktopTranslationSettings(
     string Provider,
@@ -135,7 +195,49 @@ public sealed record DesktopSubtitleCue(
     bool OverlapsPrevious,
     bool HasVoice,
     double? TranslationConfidence,
-    IReadOnlyList<string> TranslationWarnings);
+    IReadOnlyList<string> TranslationWarnings,
+    DesktopVoiceTiming? VoiceTiming,
+    DesktopVoicePhrase? VoicePhrase,
+    DesktopVoiceBoundary? VoiceBoundaryAfter);
+
+public sealed record DesktopVoicePhrase(
+    string PhraseId,
+    int StartCueNumber,
+    int EndCueNumber,
+    int CueCount,
+    bool HasAudio,
+    bool NeedsRegeneration);
+
+public sealed record DesktopVoiceBoundary(
+    Guid NextCueId,
+    string Mode,
+    string EffectiveMode,
+    bool CanJoin,
+    string? ConstraintMessage);
+
+public sealed record DesktopVoiceTiming(
+    double SourceDurationSeconds,
+    double TargetDurationSeconds,
+    double RequiredTempo,
+    double? AppliedTempo,
+    double PaddingSeconds,
+    string Status,
+    string Severity,
+    string Message,
+    int? SuggestedMaximumCharacters,
+    DateTime AnalyzedAtUtc,
+    double RawDurationSeconds,
+    double EffectiveWindowSeconds,
+    double RenderDurationSeconds,
+    double LeadingSilenceSeconds,
+    double TrailingSilenceSeconds,
+    double TrimStartSeconds,
+    double TrimEndSeconds,
+    double BorrowedGapSeconds,
+    int BaseTtsSpeed,
+    int AppliedTtsSpeed,
+    string? PhraseId,
+    string ResolutionAction);
 
 public sealed record WorkspaceOperationResult<T>(
     bool Succeeded,

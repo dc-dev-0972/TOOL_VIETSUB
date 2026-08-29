@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using TOOL_VIETSUB_APP.Core;
 
 namespace TOOL_VIETSUB_APP.Api;
 
@@ -12,9 +13,7 @@ public sealed class ProtectedSessionStore
 
     public ProtectedSessionStore()
     {
-        var directory = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "TOOL_VIETSUB");
+        var directory = AppPaths.ResolveDefaultRootDirectory();
         Directory.CreateDirectory(directory);
         _sessionPath = Path.Combine(directory, "auth.session");
     }

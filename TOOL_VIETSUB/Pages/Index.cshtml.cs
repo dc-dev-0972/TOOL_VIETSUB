@@ -1,16 +1,21 @@
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.EntityFrameworkCore;
 using TOOL_VIETSUB.Data;
+using TOOL_VIETSUB.Showcase;
 
 namespace TOOL_VIETSUB.Pages;
 
-public sealed class IndexModel(ToolVietSubDbContext database) : PageModel
+public sealed class IndexModel(
+    ToolVietSubDbContext database,
+    ShowcaseService showcaseService) : PageModel
 {
     public bool RequiresSetup { get; private set; }
 
     public int UserCount { get; private set; }
 
     public int ActiveSessionCount { get; private set; }
+
+    public ShowcaseLandingResult Showcase { get; private set; } = new(false, []);
 
     public bool SetupCompleted => string.Equals(
         Request.Query["setup"],
@@ -25,5 +30,6 @@ public sealed class IndexModel(ToolVietSubDbContext database) : PageModel
         ActiveSessionCount = await database.AuthSessions.AsNoTracking()
             .CountAsync(item => item.RevokedAtUtc == null && item.ExpiresAtUtc > nowUtc, cancellationToken);
         RequiresSetup = UserCount == 0;
+        Showcase = await showcaseService.GetLandingAsync(cancellationToken);
     }
 }

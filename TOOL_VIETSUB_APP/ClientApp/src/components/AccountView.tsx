@@ -4,8 +4,12 @@ import {
   CalendarDays,
   Check,
   Clock3,
+  CreditCard,
   Crown,
   History,
+  Download,
+  FolderOpen,
+  HardDrive,
   LogOut,
   Mail,
   RefreshCw,
@@ -13,14 +17,30 @@ import {
   Sparkles,
   UserRound,
 } from 'lucide-react'
-import type { AccountInfo, EntitlementsInfo, UsageHistory } from '../types'
+import type {
+  AccountInfo,
+  EntitlementsInfo,
+  FfmpegInstallProgress,
+  FfmpegRuntimeStatus,
+  PlanCatalogItemInfo,
+  UsageHistory,
+} from '../types'
 
 type AccountViewProps = {
   account: AccountInfo
   entitlements: EntitlementsInfo
   history: UsageHistory | null
+  ffmpegStatus: FfmpegRuntimeStatus
+  ffmpegProgress: FfmpegInstallProgress | null
+  plans: PlanCatalogItemInfo[]
+  plansLoading: boolean
+  purchaseBusy: boolean
   onRefresh: () => void
   onLogout: () => void
+  onManageFfmpeg: () => void
+  onSelectFfmpegFolder: () => void
+  onOpenFfmpegFolder: () => void
+  onPurchasePlan: (plan: PlanCatalogItemInfo) => void
 }
 
 const featureLabels: Record<string, string> = {
@@ -61,12 +81,28 @@ function formatQuantity(value: number, unit: string) {
   return `${new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 }).format(value)} ${labels[unit] ?? unit}`
 }
 
+function formatPlanPrice(value: number, currency: string) {
+  if (value <= 0) return 'Miễn phí'
+  return new Intl.NumberFormat('vi-VN', {
+    style: 'currency', currency, maximumFractionDigits: 0,
+  }).format(value)
+}
+
 export function AccountView({
   account,
   entitlements,
   history,
+  ffmpegStatus,
+  ffmpegProgress,
+  plans,
+  plansLoading,
+  purchaseBusy,
   onRefresh,
   onLogout,
+  onManageFfmpeg,
+  onSelectFfmpegFolder,
+  onOpenFfmpegFolder,
+  onPurchasePlan,
 }: AccountViewProps) {
   const { plan, quota, features } = entitlements
   const quotaPercent = quota.monthlyMinutes && quota.monthlyMinutes > 0
@@ -138,6 +174,49 @@ export function AccountView({
         </article>
       </section>
 
+      <section className="account-plan-catalog">
+        <header>
+          <div><CreditCard size={18} /><span><strong>Gói TOOL VIETSUB</strong><small>Chọn quyền lợi phù hợp và thanh toán an toàn qua SePay</small></span></div>
+          <span>{plansLoading ? 'Đang tải...' : `${plans.length} gói`}</span>
+        </header>
+        <div className="account-plan-grid">
+          {plans.map((catalogPlan) => {
+            const isCurrent = catalogPlan.code.toLocaleUpperCase() === plan.code.toLocaleUpperCase()
+            const isFree = catalogPlan.priceAmount <= 0
+            return (
+              <article className={`account-plan-option ${isCurrent ? 'is-current' : ''}`} key={catalogPlan.code}>
+                <div className="account-plan-option__heading">
+                  <div><span>{catalogPlan.code}</span><h3>{catalogPlan.displayName}</h3></div>
+                  {isCurrent ? <em>Đang sử dụng</em> : null}
+                </div>
+                <p>{catalogPlan.description}</p>
+                <strong className="account-plan-option__price">
+                  {formatPlanPrice(catalogPlan.priceAmount, catalogPlan.currencyCode)}
+                  {!isFree ? <small> / {catalogPlan.billingPeriodDays} ngày</small> : null}
+                </strong>
+                <ul>
+                  <li>{catalogPlan.monthlyQuotaMinutes?.toLocaleString('vi-VN') ?? 'Không giới hạn'} phút/tháng</li>
+                  <li>Tối đa {catalogPlan.maxVideoMinutes?.toLocaleString('vi-VN') ?? 'không giới hạn'} phút/video</li>
+                  <li>{catalogPlan.cloudOptions.length} cấu hình AI cloud</li>
+                </ul>
+                {!isFree ? (
+                  <button
+                    type="button"
+                    disabled={isCurrent || purchaseBusy}
+                    onClick={() => onPurchasePlan(catalogPlan)}
+                  >
+                    <CreditCard size={15} /> {isCurrent ? 'Gói hiện tại' : 'Mua hoặc nâng cấp'}
+                  </button>
+                ) : <span className="account-plan-option__free">Không cần thanh toán</span>}
+              </article>
+            )
+          })}
+          {!plansLoading && plans.length === 0 ? (
+            <div className="account-empty-state"><CreditCard size={25} /><strong>Chưa tải được danh sách gói</strong><span>Hãy bấm Làm mới để thử lại.</span></div>
+          ) : null}
+        </div>
+      </section>
+
       <section className="account-content-grid">
         <article className="account-panel permissions-panel">
           <header>
@@ -172,6 +251,43 @@ export function AccountView({
           <div className="security-callout">
             <ShieldCheck size={17} />
             <div><strong>Phiên này đang được bảo vệ</strong><span>Refresh token được mã hóa bằng Windows DPAPI.</span></div>
+          </div>
+        </article>
+
+        <article className="account-panel video-tools-panel">
+          <header>
+            <div><HardDrive size={17} /><span><strong>Công cụ video</strong><small>FFmpeg và FFprobe chạy trực tiếp trên máy</small></span></div>
+            <span className={ffmpegStatus.ready ? 'tool-status is-ready' : 'tool-status is-missing'}>
+              {ffmpegProgress ? `${Math.round(ffmpegProgress.percent)}%` : ffmpegStatus.ready ? 'Sẵn sàng' : 'Chưa cài'}
+            </span>
+          </header>
+          <div className="video-tools-body">
+            <div className="video-tools-copy">
+              <span className="video-tools-icon"><HardDrive size={21} /></span>
+              <div>
+                <strong>{ffmpegStatus.ready ? `FFmpeg ${ffmpegStatus.version ?? 'đã nhận diện'}` : `FFmpeg ${ffmpegStatus.targetVersion}`}</strong>
+                <small>
+                  {ffmpegProgress?.message
+                    ?? (ffmpegStatus.ready
+                      ? ffmpegStatus.source === 'MANAGED' ? 'Bản do TOOL VIETSUB quản lý và đã xác minh.' : 'Đang dùng bản FFmpeg bên ngoài.'
+                      : 'Cần cài để nhập, xử lý và xuất video.')}
+                </small>
+              </div>
+            </div>
+            <div className="video-tools-actions">
+              <button type="button" onClick={onManageFfmpeg} disabled={ffmpegProgress !== null}>
+                <Download size={14} />
+                {ffmpegStatus.ready
+                  ? ffmpegStatus.version && ffmpegStatus.version !== ffmpegStatus.targetVersion ? 'Cập nhật' : 'Cài lại'
+                  : 'Cài đặt'}
+              </button>
+              <button type="button" onClick={onSelectFfmpegFolder} disabled={ffmpegProgress !== null}>
+                <FolderOpen size={14} /> Chọn thủ công
+              </button>
+              <button type="button" onClick={onOpenFfmpegFolder}>
+                <FolderOpen size={14} /> Mở thư mục
+              </button>
+            </div>
           </div>
         </article>
 

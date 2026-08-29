@@ -4,7 +4,7 @@ public sealed class JwtOptions
 {
     public const string SectionName = "Jwt";
 
-    public string Issuer { get; init; } = "TOOL_VIETSUB_SERVER";
+    public string Issuer { get; init; } = "TOOL_VIETSUB";
 
     public string Audience { get; init; } = "TOOL_VIETSUB_APP";
 

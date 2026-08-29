@@ -49,7 +49,6 @@ const featureLabels: Record<string, string> = {
   'voice.generate': 'Tạo giọng tiếng Việt',
   'ocr.detect': 'Nhận dạng phụ đề cứng',
   'video.export': 'Xuất video hoàn chỉnh',
-  'batch.process': 'Xử lý hàng loạt',
 }
 
 const operationLabels: Record<string, string> = {

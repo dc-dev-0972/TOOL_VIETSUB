@@ -8,4 +8,6 @@ public sealed class DownloadOptions
     public int ProgressIntervalMilliseconds { get; set; } = 200;
     public int QueueCapacity { get; set; } = 100;
     public int StaleTemporaryFileHours { get; set; } = 24;
+    public int ParallelSegmentCount { get; set; } = 4;
+    public long SegmentThresholdBytes { get; set; } = 64L * 1024 * 1024;
 }

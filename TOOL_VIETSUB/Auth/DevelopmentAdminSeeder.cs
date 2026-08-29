@@ -44,6 +44,7 @@ public sealed class DevelopmentAdminSeeder(
             RoleCode = "ADMIN",
             StatusCode = "ACTIVE",
             EmailConfirmed = true,
+            PasswordChangedAtUtc = nowUtc,
             CreatedAtUtc = nowUtc,
             UpdatedAtUtc = nowUtc,
         };

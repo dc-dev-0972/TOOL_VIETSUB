@@ -216,6 +216,7 @@ public sealed class HistoryForm : Form
                 Title = video.Title,
                 Author = video.Author,
                 ThumbnailUrl = video.ThumbnailUrl,
+                Duration = video.Duration,
                 Stream = stream,
                 OutputDirectory = settings.DownloadFolder,
                 Format = "MP4"

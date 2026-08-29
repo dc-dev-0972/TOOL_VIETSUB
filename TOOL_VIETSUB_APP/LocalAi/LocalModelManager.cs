@@ -151,7 +151,7 @@ public sealed class LocalModelManager : IDisposable
         _paths = paths;
         _httpClient = httpClient ?? new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
         _ownsHttpClient = httpClient is null;
-        _httpClient.DefaultRequestHeaders.UserAgent.TryParseAdd("TOOL-VIETSUB-APP/1.0");
+        _httpClient.DefaultRequestHeaders.UserAgent.TryParseAdd("TOOL-VIETSUB-App/1.0");
         _catalog = (catalog ?? DefaultCatalog).ToDictionary(item => item.Id, StringComparer.Ordinal);
     }
 

@@ -30,18 +30,19 @@ public sealed class BilibiliResolver(BilibiliClient client) : IBilibiliResolver
             ? $"{baseTitle} - {partTitle}"
             : baseTitle;
 
+        var durationSeconds = page.TryGetProperty("duration", out var durationElement)
+            ? durationElement.GetInt32()
+            : viewData.GetProperty("duration").GetInt32();
+
         using var playDocument = await client.GetPlayUrlAsync(urlInfo.VideoId, cid, cancellationToken).ConfigureAwait(false);
         var playData = GetSuccessfulData(playDocument.RootElement, "Video không cung cấp luồng phát hợp lệ.");
-        var streams = ParseStreams(playData);
+        var streams = ParseStreams(playData, durationSeconds);
         if (streams.Count == 0)
         {
             throw new AppException(AppErrorCode.VideoNotAvailable, "Video không cung cấp stream có thể tải xuống công khai.");
         }
 
         var owner = viewData.GetProperty("owner");
-        var durationSeconds = page.TryGetProperty("duration", out var durationElement)
-            ? durationElement.GetInt32()
-            : viewData.GetProperty("duration").GetInt32();
         var thumbnail = NormalizeHttps(GetString(viewData, "pic", string.Empty));
 
         return new BilibiliVideoDto
@@ -72,7 +73,7 @@ public sealed class BilibiliResolver(BilibiliClient client) : IBilibiliResolver
         throw new AppException(errorCode, string.IsNullOrWhiteSpace(message) ? fallbackMessage : message);
     }
 
-    private static IReadOnlyList<BilibiliStreamDto> ParseStreams(JsonElement data)
+    private static IReadOnlyList<BilibiliStreamDto> ParseStreams(JsonElement data, int durationSeconds)
     {
         if (!data.TryGetProperty("dash", out var dash) ||
             !dash.TryGetProperty("video", out var videos) ||
@@ -91,7 +92,8 @@ public sealed class BilibiliResolver(BilibiliClient client) : IBilibiliResolver
                 Height = GetInt(video, "height"),
                 Bandwidth = GetInt(video, "bandwidth"),
                 Codec = GetString(video, "codecs", string.Empty),
-                CodecPriority = CodecPriority(GetString(video, "codecs", string.Empty))
+                CodecPriority = CodecPriority(GetString(video, "codecs", string.Empty)),
+                Urls = GetBaseUrls(video)
             })
             .Where(video => video.Height > 0 && video.Id > 0)
             .GroupBy(video => video.Height)
@@ -102,13 +104,18 @@ public sealed class BilibiliResolver(BilibiliClient client) : IBilibiliResolver
             .OrderByDescending(video => video.Height)
             .Select(video => new BilibiliStreamDto
             {
+                VideoUrls = video.Urls,
+                AudioUrls = audio.Urls,
                 Id = $"{video.Id}:{video.Codec}",
                 QualityId = video.Id,
                 Width = video.Width,
                 Height = video.Height,
                 Quality = GetQualityName(video.Id, video.Height),
-                VideoUrl = NormalizeHttps(GetBaseUrl(video.Element)),
-                AudioUrl = audio.Url,
+                VideoUrl = video.Urls.Count > 0 ? video.Urls[0] : string.Empty,
+                AudioUrl = audio.Urls.Count > 0 ? audio.Urls[0] : null,
+                VideoFileSize = EstimateSize(video.Bandwidth, durationSeconds),
+                AudioFileSize = EstimateSize(audio.Bandwidth, durationSeconds),
+                FileSize = EstimateSize(video.Bandwidth + audio.Bandwidth, durationSeconds),
                 VideoCodec = video.Codec,
                 AudioCodec = audio.Codec
             })
@@ -116,32 +123,67 @@ public sealed class BilibiliResolver(BilibiliClient client) : IBilibiliResolver
             .ToArray();
     }
 
-    private static (string? Url, string? Codec) SelectAudio(JsonElement dash)
+    private static (IReadOnlyList<string> Urls, string? Codec, int Bandwidth) SelectAudio(JsonElement dash)
     {
         if (!dash.TryGetProperty("audio", out var audios) || audios.ValueKind != JsonValueKind.Array)
         {
-            return (null, null);
+            return ([], null, 0);
         }
 
         var selected = audios.EnumerateArray()
             .OrderByDescending(audio => GetInt(audio, "bandwidth"))
             .FirstOrDefault();
         return selected.ValueKind == JsonValueKind.Undefined
-            ? (null, null)
-            : (NormalizeHttps(GetBaseUrl(selected)), GetString(selected, "codecs", string.Empty));
+            ? ([], null, 0)
+            : (GetBaseUrls(selected), GetString(selected, "codecs", string.Empty), GetInt(selected, "bandwidth"));
     }
 
-    private static string GetBaseUrl(JsonElement element)
+    private static IReadOnlyList<string> GetBaseUrls(JsonElement element)
     {
+        var urls = new List<string>();
         if (element.TryGetProperty("baseUrl", out var baseUrl))
         {
-            return baseUrl.GetString() ?? string.Empty;
+            AddUrl(baseUrl.GetString());
+        }
+        else if (element.TryGetProperty("base_url", out var alternate))
+        {
+            AddUrl(alternate.GetString());
         }
 
-        return element.TryGetProperty("base_url", out var alternate)
-            ? alternate.GetString() ?? string.Empty
-            : string.Empty;
+        if (element.TryGetProperty("backupUrl", out var backups) ||
+            element.TryGetProperty("backup_url", out backups))
+        {
+            if (backups.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var backup in backups.EnumerateArray())
+                {
+                    AddUrl(backup.GetString());
+                }
+            }
+        }
+
+        return urls;
+
+        void AddUrl(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return;
+            }
+
+            var normalized = NormalizeHttps(value);
+            if (Uri.TryCreate(normalized, UriKind.Absolute, out _) &&
+                !urls.Contains(normalized, StringComparer.OrdinalIgnoreCase))
+            {
+                urls.Add(normalized);
+            }
+        }
     }
+
+    private static long? EstimateSize(int bandwidth, int durationSeconds) =>
+        bandwidth > 0 && durationSeconds > 0
+            ? (long)Math.Ceiling(bandwidth * (double)durationSeconds / 8)
+            : null;
 
     private static int GetInt(JsonElement element, string propertyName) =>
         element.TryGetProperty(propertyName, out var value) && value.TryGetInt32(out var result) ? result : 0;

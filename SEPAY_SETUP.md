@@ -102,7 +102,7 @@ Ví dụ payload, dùng ID mới cho một giao dịch mới:
 
 Thay mã và số tiền bằng đúng checkout vừa tạo. Development cho phép webhook key rỗng; nên đặt một key giả qua User Secrets để kiểm tra cả xác thực.
 
-Flow `FAKE_ADMIN` tại `/Admin/PurchaseTests` vẫn là lựa chọn an toàn để test settlement/subscription/cloud allocation mà không giả làm giao dịch SePay thật.
+Flow `FAKE_ADMIN` chỉ dành cho kiểm thử tự động hoặc lệnh E2E có xác nhận rõ database đích; hệ thống không còn cung cấp trang chạy flow này trong Admin.
 
 ## 5. Kiểm tra checkout và replay webhook
 

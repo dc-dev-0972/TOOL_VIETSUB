@@ -21,6 +21,7 @@
   <ItemGroup>
     <ProjectReference Include="..\TOOL_VIETSUB_APP\TOOL_VIETSUB_APP.csproj" />
     <ProjectReference Include="..\TOOL_VIETSUB\TOOL_VIETSUB_SERVER.csproj" />
+    <ProjectReference Include="..\TOOL_VIETSUB_SETUP\TOOL_VIETSUB_SETUP.csproj" />
   </ItemGroup>
   <Target Name="RemoveUnusedWebView2WpfReferenceFromTests" BeforeTargets="ResolveAssemblyReferences">
     <ItemGroup>

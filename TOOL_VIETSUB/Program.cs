@@ -1,26 +1,34 @@
 using System.Security.Cryptography;
 using System.Security.Claims;
 using System.Text;
+using System.Text.Json;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using TOOL_VIETSUB.Auth;
+using TOOL_VIETSUB.Cloud;
 using TOOL_VIETSUB.Contracts;
 using TOOL_VIETSUB.Data;
+using TOOL_VIETSUB.Finance;
 using TOOL_VIETSUB.Models;
+using TOOL_VIETSUB.Purchases;
 using TOOL_VIETSUB.Registration;
+using TOOL_VIETSUB.Showcase;
+using TOOL_VIETSUB.Updates;
 using TOOL_VIETSUB.Usage;
 
 var builder = WebApplication.CreateBuilder(args);
 
 ConfigureJwtSigningKey(builder);
 ConfigureRegistrationSecrets(builder);
+ConfigureSepaySecrets(builder);
 var jwtOptions = builder.Configuration
     .GetSection(JwtOptions.SectionName)
     .Get<JwtOptions>()
@@ -43,6 +51,8 @@ builder.Services.AddControllers().ConfigureApiBehaviorOptions(options =>
     };
 });
 builder.Services.AddOpenApi();
+builder.Services.AddDataProtection()
+    .SetApplicationName("TOOL_VIETSUB");
 
 var connectionString = builder.Configuration.GetConnectionString("ToolVietSubDatabase")
     ?? throw new InvalidOperationException(
@@ -77,6 +87,37 @@ builder.Services.AddOptions<QuotaOptions>()
     .Validate(options => options.ReservationLifetimeMinutes is >= 15 and <= 240,
         "Quota reservation lifetime is invalid.")
     .ValidateOnStart();
+builder.Services.AddOptions<CloudAccessOptions>()
+    .Bind(builder.Configuration.GetSection(CloudAccessOptions.SectionName))
+    .Validate(options => options.ReservationLifetimeMinutes is >= 10 and <= 240,
+        "Cloud reservation lifetime is invalid.")
+    .ValidateOnStart();
+builder.Services.AddOptions<SepayOptions>()
+    .Bind(builder.Configuration.GetSection(SepayOptions.SectionName))
+    .Validate(options => options.PaymentExpireMinutes is >= 5 and <= 120,
+        "SePay payment expiration must be between 5 and 120 minutes.")
+    .Validate(options => Uri.TryCreate(options.ApiBaseUrl, UriKind.Absolute, out _),
+        "SePay API base URL is invalid.")
+    .Validate(options => Uri.TryCreate(options.QrBaseUrl, UriKind.Absolute, out _),
+        "SePay QR base URL is invalid.")
+    .Validate(options => PaymentReferenceCodeGenerator.NormalizePrefix(options.TransferCodePrefix) == "SUBVID",
+        "SePay transfer code prefix must be SUBVID.")
+    .Validate(options => builder.Environment.IsDevelopment()
+        || (!string.IsNullOrWhiteSpace(options.WebhookApiKey) && options.HasValidReceiver()),
+        "Production requires SePay WebhookApiKey and complete receiver account configuration.")
+    .ValidateOnStart();
+builder.Services.AddOptions<AppUpdateOptions>()
+    .Bind(builder.Configuration.GetSection(AppUpdateOptions.SectionName))
+    .Validate(options => options.MaxInstallerBytes is >= 1_048_576 and <= 2_147_483_648,
+        "Maximum update installer size is invalid.")
+    .ValidateOnStart();
+builder.Services.AddOptions<ShowcaseMediaOptions>()
+    .Bind(builder.Configuration.GetSection(ShowcaseMediaOptions.SectionName))
+    .Validate(options => options.MaxVideoBytes is >= 1_048_576 and <= ShowcaseMediaOptions.MaximumVideoBytes,
+        "Maximum showcase video size is invalid.")
+    .Validate(options => options.MaxPosterBytes is >= 65_536 and <= ShowcaseMediaOptions.MaximumPosterBytes,
+        "Maximum showcase poster size is invalid.")
+    .ValidateOnStart();
 builder.Services
     .AddAuthentication(options =>
     {
@@ -87,9 +128,16 @@ builder.Services
         WebAdminAuthenticationDefaults.ApplicationScheme,
         WebAdminAuthenticationDefaults.ApplicationScheme,
         options => options.ForwardDefaultSelector = context =>
-            context.Request.Path.StartsWithSegments("/api")
-                ? JwtBearerDefaults.AuthenticationScheme
-                : WebAdminAuthenticationDefaults.Scheme)
+        {
+            if (context.Request.Path.StartsWithSegments("/api"))
+            {
+                return JwtBearerDefaults.AuthenticationScheme;
+            }
+
+            return context.Request.Path.StartsWithSegments("/Admin")
+                ? WebAdminAuthenticationDefaults.Scheme
+                : WebUserAuthenticationDefaults.Scheme;
+        })
     .AddJwtBearer(options =>
     {
         options.MapInboundClaims = false;
@@ -181,6 +229,39 @@ builder.Services
                 await context.HttpContext.SignOutAsync(WebAdminAuthenticationDefaults.Scheme);
             }
         };
+    })
+    .AddCookie(WebUserAuthenticationDefaults.Scheme, options =>
+    {
+        options.Cookie.Name = "TOOL_VIETSUB.ACCOUNT";
+        options.Cookie.HttpOnly = true;
+        options.Cookie.SameSite = SameSiteMode.Lax;
+        options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+        options.LoginPath = "/Account/Login";
+        options.AccessDeniedPath = "/Account/Login";
+        options.ExpireTimeSpan = TimeSpan.FromHours(8);
+        options.SlidingExpiration = true;
+        options.Events.OnValidatePrincipal = async context =>
+        {
+            var userIdText = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+            var passwordVersionText = context.Principal?.FindFirstValue(
+                WebUserAuthenticationDefaults.PasswordVersionClaim);
+            var database = context.HttpContext.RequestServices
+                .GetRequiredService<ToolVietSubDbContext>();
+            var user = Guid.TryParse(userIdText, out var userId)
+                ? await database.Users.AsNoTracking().SingleOrDefaultAsync(
+                    item => item.UserId == userId && item.DeletedAtUtc == null,
+                    context.HttpContext.RequestAborted)
+                : null;
+            var isValid = user is not null
+                && user.StatusCode == "ACTIVE"
+                && long.TryParse(passwordVersionText, out var passwordVersion)
+                && passwordVersion == WebAccountAuthService.GetPasswordVersion(user);
+            if (!isValid)
+            {
+                context.RejectPrincipal();
+                await context.HttpContext.SignOutAsync(WebUserAuthenticationDefaults.Scheme);
+            }
+        };
     });
 builder.Services.AddAuthorization();
 
@@ -207,6 +288,26 @@ builder.Services.AddRateLimiter(options =>
                 QueueLimit = 0,
                 AutoReplenishment = true,
             }));
+    options.AddPolicy("sepay-webhook", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 60,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true,
+            }));
+    options.AddPolicy("updates", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 60,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true,
+            }));
     options.OnRejected = async (context, cancellationToken) =>
     {
         await context.HttpContext.Response.WriteAsJsonAsync(
@@ -223,17 +324,110 @@ builder.Services.AddScoped<TokenService>();
 builder.Services.AddScoped<AuthService>();
 builder.Services.AddScoped<EntitlementService>();
 builder.Services.AddScoped<AdminWebAuthService>();
+builder.Services.AddScoped<WebAccountAuthService>();
 builder.Services.AddScoped<AdminSubscriptionService>();
+builder.Services.AddScoped<AdminPurchaseTestService>();
+builder.Services.AddScoped<AdminPurchaseService>();
+builder.Services.AddScoped<FinancialCostService>();
+builder.Services.AddScoped<AdminFinanceService>();
+builder.Services.AddScoped<PurchaseCheckoutService>();
+builder.Services.AddScoped<PurchaseSettlementService>();
+builder.Services.AddScoped<PaymentReferenceCodeGenerator>();
+builder.Services.AddScoped<SepayWebhookService>();
+builder.Services.AddHttpClient<SepayGatewayClient>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(8);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("TOOL-VIETSUB-SePay/1.0");
+});
+builder.Services.AddScoped<AdminPlanService>();
+builder.Services.AddScoped<AdminUserService>();
 builder.Services.AddScoped<UsageService>();
 builder.Services.AddScoped<QuotaService>();
+builder.Services.AddScoped<CloudCredentialProtector>();
+builder.Services.AddScoped<CloudCredentialAllocationService>();
+builder.Services.AddScoped<CloudAccessService>();
+builder.Services.AddHttpClient<CloudCredentialProbeService>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(10);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("TOOL-VIETSUB-Admin-Credential-Probe/1.0");
+});
+builder.Services.AddScoped<AdminCloudService>();
 builder.Services.AddScoped<DevelopmentAdminSeeder>();
 builder.Services.AddSingleton<OtpService>();
 builder.Services.AddScoped<RegistrationService>();
+builder.Services.AddScoped<PasswordResetService>();
 builder.Services.AddScoped<IRegistrationEmailSender, SmtpRegistrationEmailSender>();
 builder.Services.AddHostedService<RegistrationCleanupService>();
 builder.Services.AddHostedService<QuotaReservationCleanupService>();
+builder.Services.AddHostedService<CloudReservationCleanupService>();
+builder.Services.AddHostedService<CloudAllocationReconciliationService>();
+builder.Services.AddSingleton<ReleaseManifestStore>();
+builder.Services.AddSingleton<ShowcaseMediaStorage>();
+builder.Services.AddScoped<ShowcaseService>();
 
 var app = builder.Build();
+
+if (args.Contains("--run-production-purchase-e2e", StringComparer.OrdinalIgnoreCase))
+{
+    if (!args.Contains("--confirm-production-data", StringComparer.OrdinalIgnoreCase))
+    {
+        throw new InvalidOperationException(
+            "Add --confirm-production-data to acknowledge that the E2E flow writes persistent database rows.");
+    }
+
+    await using var scope = app.Services.CreateAsyncScope();
+    var database = scope.ServiceProvider.GetRequiredService<ToolVietSubDbContext>();
+    var expectedDatabase = args
+        .FirstOrDefault(item => item.StartsWith("--database=", StringComparison.OrdinalIgnoreCase))?
+        .Split('=', 2)[1];
+    var actualDatabase = database.Database.GetDbConnection().Database;
+    if (string.IsNullOrWhiteSpace(expectedDatabase)
+        || !string.Equals(expectedDatabase, actualDatabase, StringComparison.OrdinalIgnoreCase))
+    {
+        throw new InvalidOperationException(
+            $"Pass --database={actualDatabase} to confirm the exact target database.");
+    }
+
+    var actorAdminId = await database.Users.AsNoTracking()
+        .Where(item => item.RoleCode == "ADMIN"
+            && item.StatusCode == "ACTIVE"
+            && item.DeletedAtUtc == null)
+        .OrderBy(item => item.CreatedAtUtc)
+        .Select(item => item.UserId)
+        .FirstOrDefaultAsync();
+    if (actorAdminId == Guid.Empty)
+    {
+        throw new InvalidOperationException("No active ADMIN account exists for the E2E audit trail.");
+    }
+
+    var service = scope.ServiceProvider.GetRequiredService<AdminPurchaseTestService>();
+    var pending = await service.CreatePendingProPurchaseAsync(
+        actorAdminId,
+        "CLI_E2E",
+        CancellationToken.None);
+    var paid = await service.ProcessSuccessfulFakeWebhookAsync(
+        actorAdminId,
+        pending.OrderId,
+        "CLI_E2E",
+        CancellationToken.None);
+    Console.WriteLine(JsonSerializer.Serialize(new
+    {
+        database = actualDatabase,
+        paid.RunId,
+        paid.OrderId,
+        paid.OrderNumber,
+        paid.UserId,
+        paid.Email,
+        paid.OrderStatus,
+        paid.ActivePlanCode,
+        paid.ActivatedSubscriptionId,
+        paid.FakeCredentialId,
+        paid.FakeCredentialStatus,
+        paid.FakeCredentialAllocationMode,
+        paid.WebhookCount,
+    }));
+    return;
+}
 
 app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
 {
@@ -295,7 +489,7 @@ static void ConfigureJwtSigningKey(WebApplicationBuilder builder)
 
     var keyDirectory = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "TOOL_VIETSUB_SERVER");
+        "TOOL_VIETSUB");
     var keyPath = Path.Combine(keyDirectory, "jwt-development.key");
     Directory.CreateDirectory(keyDirectory);
     var signingKey = File.Exists(keyPath)
@@ -327,5 +521,32 @@ static void ConfigureRegistrationSecrets(WebApplicationBuilder builder)
     if (!string.IsNullOrWhiteSpace(smtpPassword))
     {
         builder.Configuration[$"{SmtpOptions.SectionName}:Pass"] = smtpPassword;
+    }
+}
+
+static void ConfigureSepaySecrets(WebApplicationBuilder builder)
+{
+    var mappings = new Dictionary<string, string>
+    {
+        ["TOOL_VIETSUB_SEPAY_API_TOKEN"] = "ApiToken",
+        ["TOOL_VIETSUB_SEPAY_WEBHOOK_API_KEY"] = "WebhookApiKey",
+        ["TOOL_VIETSUB_SEPAY_RECEIVER_BANK_SHORT_NAME"] = "ReceiverBankShortName",
+        ["TOOL_VIETSUB_SEPAY_RECEIVER_BANK_NAME"] = "ReceiverBankName",
+        ["TOOL_VIETSUB_SEPAY_RECEIVER_ACCOUNT_NUMBER"] = "ReceiverAccountNumber",
+        ["TOOL_VIETSUB_SEPAY_RECEIVER_ACCOUNT_NAME"] = "ReceiverAccountName",
+    };
+    foreach (var mapping in mappings)
+    {
+        var value = Environment.GetEnvironmentVariable(mapping.Key);
+        if (!string.IsNullOrWhiteSpace(value))
+        {
+            builder.Configuration[$"{SepayOptions.SectionName}:{mapping.Value}"] = value;
+        }
+    }
+
+    var bankAccountId = Environment.GetEnvironmentVariable("TOOL_VIETSUB_SEPAY_BANK_ACCOUNT_ID");
+    if (int.TryParse(bankAccountId, out var parsedBankAccountId) && parsedBankAccountId > 0)
+    {
+        builder.Configuration[$"{SepayOptions.SectionName}:BankAccountId"] = parsedBankAccountId.ToString();
     }
 }

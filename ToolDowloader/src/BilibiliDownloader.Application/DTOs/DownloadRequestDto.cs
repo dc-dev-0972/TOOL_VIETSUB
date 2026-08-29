@@ -8,6 +8,7 @@ public sealed record DownloadRequestDto
     public required string Title { get; init; }
     public required string Author { get; init; }
     public required string ThumbnailUrl { get; init; }
+    public TimeSpan Duration { get; init; }
     public required BilibiliStreamDto Stream { get; init; }
     public required string OutputDirectory { get; init; }
     public string Format { get; init; } = "MP4";

@@ -361,6 +361,7 @@ public sealed class VoiceTimelineJobExecutor : ILocalJobExecutor
     {
         var partitions = BuildPartitions(inputs, projectDurationMilliseconds);
         var stemPaths = new List<string>(partitions.Count);
+        var renderCompleted = false;
         try
         {
             for (var partitionIndex = 0; partitionIndex < partitions.Count; partitionIndex++)
@@ -378,6 +379,20 @@ public sealed class VoiceTimelineJobExecutor : ILocalJobExecutor
                 var filterScript = _paths.GetProjectPath(_project.ProjectId, relativeFilterScript);
                 var stemPath = _paths.GetProjectPath(_project.ProjectId, relativeStemPath);
                 stemPaths.Add(stemPath);
+                var partitionDuration = Math.Max(
+                    0.01,
+                    (partition.EndMilliseconds - partition.StartMilliseconds) / 1000d);
+                if (!isOnlyPartition && IsReusableStem(stemPath, partitionDuration))
+                {
+                    await reportProgress(new JobProgressUpdate(
+                        "SYNC_VOICE",
+                        (partitionIndex + 1d) * 100d / partitions.Count,
+                        (partitionIndex + 1d) * 100d / partitions.Count,
+                        $"Đã dùng lại phần giọng {partitionIndex + 1}/{partitions.Count} từ checkpoint.",
+                        ManifestOnly: true,
+                        MinimumPersistenceInterval: TimeSpan.FromSeconds(5)));
+                    continue;
+                }
                 try
                 {
                     var arguments = new List<string> { "-y", "-v", "error" };
@@ -393,9 +408,6 @@ public sealed class VoiceTimelineJobExecutor : ILocalJobExecutor
                             $"[{inputIndex}:a]{string.Join(',', input.FilterChain)},adelay={delay}:all=1[v{inputIndex}]"));
                     }
 
-                    var partitionDuration = Math.Max(
-                        0.01,
-                        (partition.EndMilliseconds - partition.StartMilliseconds) / 1000d);
                     var labels = string.Concat(Enumerable.Range(0, partition.Inputs.Count).Select(index => $"[v{index}]"));
                     filters.Add(FormattableString.Invariant(
                         $"{labels}amix=inputs={partition.Inputs.Count}:duration=longest:normalize=0,alimiter=limit=0.95,apad,atrim=0:{partitionDuration:0.######}[voice]"));
@@ -441,10 +453,11 @@ public sealed class VoiceTimelineJobExecutor : ILocalJobExecutor
                     _paths.GetProjectPath(_project.ProjectId, relativeFinalPath),
                     cancellationToken);
             }
+            renderCompleted = true;
         }
         finally
         {
-            if (partitions.Count > 1)
+            if (partitions.Count > 1 && renderCompleted)
             {
                 foreach (var stemPath in stemPaths)
                 {
@@ -456,6 +469,30 @@ public sealed class VoiceTimelineJobExecutor : ILocalJobExecutor
                         "cleanup-voice-stem");
                 }
             }
+        }
+    }
+
+    private static bool IsReusableStem(string path, double expectedDurationSeconds)
+    {
+        try
+        {
+            if (!File.Exists(path) || new FileInfo(path).Length <= 44)
+            {
+                return false;
+            }
+
+            var metadata = WaveFileMetadata.Read(path);
+            return metadata.SampleRate == 48_000
+                && metadata.Channels == 2
+                && Math.Abs(metadata.DurationSeconds - expectedDurationSeconds) <= 0.1;
+        }
+        catch (Exception exception) when (
+            exception is IOException
+                or UnauthorizedAccessException
+                or InvalidDataException
+                or LocalJobException)
+        {
+            return false;
         }
     }
 

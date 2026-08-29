@@ -10,7 +10,8 @@ public interface IFFmpegProcessRunner
     Task<FFmpegRunResult> RunAsync(
         string executablePath,
         IReadOnlyList<string> arguments,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        IProgress<string>? standardOutputProgress = null);
 }
 
 public sealed class FFmpegProcessRunner : IFFmpegProcessRunner
@@ -20,7 +21,8 @@ public sealed class FFmpegProcessRunner : IFFmpegProcessRunner
     public async Task<FFmpegRunResult> RunAsync(
         string executablePath,
         IReadOnlyList<string> arguments,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IProgress<string>? standardOutputProgress = null)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -41,8 +43,8 @@ public sealed class FFmpegProcessRunner : IFFmpegProcessRunner
             throw new InvalidOperationException("Unable to start FFmpeg.");
         }
 
-        var standardOutput = ReadBoundedAsync(process.StandardOutput, cancellationToken);
-        var standardError = ReadBoundedAsync(process.StandardError, cancellationToken);
+        var standardOutput = ReadBoundedAsync(process.StandardOutput, cancellationToken, standardOutputProgress);
+        var standardError = ReadBoundedAsync(process.StandardError, cancellationToken, null);
         try
         {
             await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
@@ -66,15 +68,24 @@ public sealed class FFmpegProcessRunner : IFFmpegProcessRunner
         }
     }
 
-    private static async Task<string> ReadBoundedAsync(StreamReader reader, CancellationToken cancellationToken)
+    private static async Task<string> ReadBoundedAsync(
+        StreamReader reader,
+        CancellationToken cancellationToken,
+        IProgress<string>? lineProgress)
     {
         var result = new StringBuilder();
+        var line = lineProgress is null ? null : new StringBuilder(256);
         var buffer = new char[4096];
         while (true)
         {
             var read = await reader.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
             if (read == 0)
             {
+                if (line is { Length: > 0 })
+                {
+                    lineProgress!.Report(line.ToString());
+                }
+
                 return result.ToString();
             }
 
@@ -82,6 +93,31 @@ public sealed class FFmpegProcessRunner : IFFmpegProcessRunner
             if (remaining > 0)
             {
                 result.Append(buffer, 0, Math.Min(remaining, read));
+            }
+
+            if (line is null)
+            {
+                continue;
+            }
+
+            for (var index = 0; index < read; index++)
+            {
+                var character = buffer[index];
+                if (character is '\r' or '\n')
+                {
+                    if (line.Length > 0)
+                    {
+                        lineProgress!.Report(line.ToString());
+                        line.Clear();
+                    }
+
+                    continue;
+                }
+
+                if (line.Length < 4096)
+                {
+                    line.Append(character);
+                }
             }
         }
     }

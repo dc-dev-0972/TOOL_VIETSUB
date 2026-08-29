@@ -124,6 +124,161 @@ public sealed class LocalWorkerProcess
         }
     }
 
+    public async Task RunStreamingAsync<TEvent>(
+        string pythonPath,
+        string scriptPath,
+        object request,
+        Func<TEvent, CancellationToken, ValueTask> onEvent,
+        TimeSpan inactivityTimeout,
+        CancellationToken cancellationToken,
+        IReadOnlyDictionary<string, string>? environment = null,
+        string? requestDirectory = null)
+    {
+        ArgumentNullException.ThrowIfNull(onEvent);
+        if (inactivityTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(inactivityTimeout));
+        }
+
+        if (!File.Exists(pythonPath))
+        {
+            throw new LocalModelException(
+                "LOCAL_PYTHON_MISSING",
+                "Chưa cài runtime local cho dịch và tạo giọng. Hãy cài runtime AI local rồi thử lại.");
+        }
+
+        if (!File.Exists(scriptPath))
+        {
+            throw new LocalModelException("LOCAL_WORKER_MISSING", "Thiếu worker AI local trong bộ cài App.");
+        }
+
+        var resolvedRequestDirectory = string.IsNullOrWhiteSpace(requestDirectory)
+            ? Path.Combine(Path.GetTempPath(), "TOOL_VIETSUB_WORKERS")
+            : Path.GetFullPath(requestDirectory);
+        Directory.CreateDirectory(resolvedRequestDirectory);
+        var requestPath = Path.Combine(resolvedRequestDirectory, $"{Guid.NewGuid():N}.request.json");
+        await File.WriteAllTextAsync(
+            requestPath,
+            JsonSerializer.Serialize(request, JsonOptions),
+            new UTF8Encoding(false),
+            cancellationToken);
+        try
+        {
+            using var inactivityCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            inactivityCancellation.CancelAfter(inactivityTimeout);
+            var startInfo = CreateStartInfo(pythonPath, scriptPath, requestPath, environment);
+            using var process = new Process { StartInfo = startInfo };
+            if (!process.Start())
+            {
+                throw new LocalModelException("LOCAL_WORKER_START_FAILED", "Không thể khởi động worker AI local.");
+            }
+
+            var standardError = process.StandardError.ReadToEndAsync();
+            try
+            {
+                while (true)
+                {
+                    var line = await process.StandardOutput.ReadLineAsync(inactivityCancellation.Token);
+                    if (line is null)
+                    {
+                        break;
+                    }
+
+                    inactivityCancellation.CancelAfter(inactivityTimeout);
+                    if (string.IsNullOrWhiteSpace(line))
+                    {
+                        continue;
+                    }
+
+                    TEvent workerEvent;
+                    try
+                    {
+                        workerEvent = JsonSerializer.Deserialize<TEvent>(line, JsonOptions)
+                            ?? throw new JsonException("Worker returned null.");
+                    }
+                    catch (JsonException exception)
+                    {
+                        throw new LocalModelException(
+                            "LOCAL_WORKER_RESPONSE_INVALID",
+                            "Worker AI local trả về sự kiện không hợp lệ.",
+                            exception);
+                    }
+
+                    await onEvent(workerEvent, cancellationToken);
+                    inactivityCancellation.CancelAfter(inactivityTimeout);
+                }
+
+                await process.WaitForExitAsync(inactivityCancellation.Token);
+                var error = await standardError;
+                if (process.ExitCode != 0)
+                {
+                    throw new LocalModelException(
+                        "LOCAL_WORKER_FAILED",
+                        SanitizeError(error));
+                }
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                Kill(process);
+                throw new LocalModelException(
+                    "LOCAL_WORKER_TIMEOUT",
+                    "Worker AI local không phản hồi trong thời gian cho phép.");
+            }
+            catch (OperationCanceledException)
+            {
+                Kill(process);
+                throw;
+            }
+            catch
+            {
+                Kill(process);
+                throw;
+            }
+        }
+        finally
+        {
+            if (File.Exists(requestPath))
+            {
+                File.Delete(requestPath);
+            }
+        }
+    }
+
+    private static ProcessStartInfo CreateStartInfo(
+        string pythonPath,
+        string scriptPath,
+        string requestPath,
+        IReadOnlyDictionary<string, string>? environment)
+    {
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = pythonPath,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        startInfo.ArgumentList.Add("-X");
+        startInfo.ArgumentList.Add("utf8");
+        startInfo.ArgumentList.Add("-I");
+        startInfo.ArgumentList.Add(scriptPath);
+        startInfo.ArgumentList.Add(requestPath);
+        startInfo.Environment["PYTHONUTF8"] = "1";
+        startInfo.Environment["PYTHONIOENCODING"] = "utf-8";
+        startInfo.Environment["PYTHONNOUSERSITE"] = "1";
+        if (environment is not null)
+        {
+            foreach (var (key, value) in environment)
+            {
+                startInfo.Environment[key] = value;
+            }
+        }
+
+        return startInfo;
+    }
+
     private static string SanitizeError(string error)
     {
         var line = (error ?? string.Empty)

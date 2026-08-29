@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using TOOL_VIETSUB.Contracts;
 using TOOL_VIETSUB.Data;
+using TOOL_VIETSUB.Finance;
 using TOOL_VIETSUB.Models;
 
 namespace TOOL_VIETSUB.Usage;
@@ -81,7 +82,7 @@ public sealed class UsageService(ToolVietSubDbContext database)
             return UsageServiceResult.Failure("USAGE_METADATA_TOO_LARGE", "Metadata vượt quá giới hạn cho phép.");
         }
 
-        database.UsageRecords.Add(new UsageRecord
+        var usage = new UsageRecord
         {
             UsageRecordId = Guid.NewGuid(),
             UserId = userId,
@@ -96,7 +97,9 @@ public sealed class UsageService(ToolVietSubDbContext database)
             MetadataJson = metadataJson,
             OccurredAtUtc = occurredAtUtc,
             CreatedAtUtc = nowUtc,
-        });
+        };
+        await new FinancialCostService(database).ApplyUsageCostAsync(usage, cancellationToken);
+        database.UsageRecords.Add(usage);
 
         try
         {

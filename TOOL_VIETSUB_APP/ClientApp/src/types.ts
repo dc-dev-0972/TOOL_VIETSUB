@@ -26,14 +26,44 @@ export type LocalJobStatus =
 
 export type LocalJobInfo = {
   jobId: string
+  projectId?: string
   jobType: string
   status: LocalJobStatus
   progressPercent: number
   currentStep: string | null
+  progressMessage?: string | null
   errorCode: string | null
   errorMessage: string | null
   translationMetrics?: TranslationJobMetrics | null
   voiceMetrics?: VoiceSynthesisJobMetrics | null
+  recognitionMetrics?: RecognitionJobMetrics | null
+}
+
+export type BackgroundMusicInfo = {
+  mediaId: string
+  fileName: string
+  sizeBytes: number
+  durationSeconds: number
+  audioCodec: string | null
+  playbackUrl: string
+}
+
+export type RecognitionJobMetrics = {
+  engine: string
+  mediaDurationSeconds: number
+  elapsedSeconds: number
+  realtimeFactor: number
+  reusedFrames: number
+  processedFrames: number
+  recognizedFrames: number
+  effectiveSampleIntervalMilliseconds: number
+  processingProfile?: string
+  frameExtractionSeconds?: number
+  changeDetectionSeconds?: number
+  ocrInferenceSeconds?: number
+  averageOcrMilliseconds?: number
+  directRecognitionFrames?: number
+  fullDetectionFrames?: number
 }
 
 export type TranslationJobMetrics = {
@@ -59,6 +89,7 @@ export type VoiceSynthesisJobMetrics = {
   cacheHitCues: number
   completedCues: number
   totalCues: number
+  timingWarningCues?: number
 }
 
 export type ProjectSummaryInfo = {
@@ -84,8 +115,28 @@ export type ProjectInfo = {
   aiStorage: AiStorageInfo
   video: VideoInfo | null
   voicePlaybackUrl: string | null
+  voicePlaybackStale: boolean
+  backgroundMusic: BackgroundMusicInfo | null
+  activeSubtitleTrackId: string | null
+  subtitleTracks: SubtitleTrackInfo[]
   subtitles: SubtitleSegment[]
   jobs: LocalJobInfo[]
+}
+
+export type SubtitleTrackInfo = {
+  trackId: string
+  displayName: string
+  source: string
+  languageCode: string
+  revision: number
+  cueCount: number
+  translatedCount: number
+  invalidTranslationCount: number
+  voicedCueCount: number
+  hasVoiceTimeline: boolean
+  voiceTimelineStale: boolean
+  latestTranslationJobStatus: string | null
+  isActive: boolean
 }
 
 export type AiStorageInfo = {
@@ -99,6 +150,8 @@ export type AiStorageInfo = {
 export type ProjectSettingsInfo = {
   speechModel: string
   ocrLanguageCode: 'auto' | 'en' | 'zh' | string
+  ocrRegion: OcrRegion
+  ocrProcessingProfile?: 'FAST' | 'BALANCED' | 'ACCURATE' | string
   translationModelId: string
   translation: TranslationSettingsInfo
   voice: VoiceSettingsInfo
@@ -106,6 +159,14 @@ export type ProjectSettingsInfo = {
   originalAudioVolumePercent: number
   vietnameseVoiceEnabled: boolean
   vietnameseVoiceVolumePercent: number
+  backgroundMusicEnabled: boolean
+  backgroundMusicVolumePercent: number
+  backgroundMusicLoopEnabled: boolean
+  backgroundMusicStartSeconds: number
+  backgroundMusicTrimStartSeconds: number
+  backgroundMusicFadeInSeconds: number
+  backgroundMusicFadeOutSeconds: number
+  backgroundMusicDuckingEnabled: boolean
   vietnameseSubtitlesEnabled: boolean
   flipHorizontal: boolean
   flipVertical: boolean
@@ -124,6 +185,12 @@ export type VoiceSettingsInfo = {
   speakerVoiceIds: Record<string, string>
   voices: VoiceInfo[]
   speed: number
+  timelineMaximumTempo: number
+  timelinePreferredTempo: number
+  timelineMaximumBorrowMilliseconds: number
+  trimSilenceEnabled: boolean
+  phraseSynthesisEnabled: boolean
+  timelineSlowdownEnabled: boolean
   fptApiKeyConfigured: boolean
   estimatedCharacters: number
 }
@@ -140,6 +207,22 @@ export type VoiceInfo = {
   installed: boolean
   isCloud: boolean
   requiresInstall: boolean
+  installState: 'ONLINE' | 'READY' | 'MISSING' | 'REPAIR_REQUIRED' | string
+}
+
+export type OcrRegion = {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export type OcrPreviewResult = {
+  lines: Array<{
+    text: string
+    confidence: number
+  }>
+  averageConfidence: number
 }
 
 export type TranslationSettingsInfo = {
@@ -209,6 +292,29 @@ export type MediaImportState = {
   megabytesPerSecond: number
 }
 
+export type FfmpegRuntimeStatus = {
+  state: 'MISSING' | 'READY' | 'INSTALLING' | 'ERROR'
+  ready: boolean
+  managed: boolean
+  source: 'NONE' | 'MANAGED' | 'CUSTOM' | 'ENVIRONMENT' | 'SYSTEM'
+  version: string | null
+  targetVersion: string
+  ffmpegPath: string | null
+  ffprobePath: string | null
+  installDirectory: string
+  downloadBytes: number
+  license: string
+  sourceUrl: string
+}
+
+export type FfmpegInstallProgress = {
+  phase: 'DOWNLOAD' | 'EXTRACT' | 'VERIFY' | 'INSTALL' | 'READY'
+  percent: number
+  message: string
+  bytesProcessed: number
+  totalBytes: number
+}
+
 export type SubtitleSegment = {
   cueId: string
   id: number
@@ -223,6 +329,53 @@ export type SubtitleSegment = {
   hasVoice?: boolean
   translationConfidence?: number | null
   translationWarnings?: string[]
+  voiceTiming?: VoiceTimingInfo | null
+  voicePhrase?: VoicePhraseInfo | null
+  voiceBoundaryAfter?: VoiceBoundaryInfo | null
+}
+
+export type VoiceBoundaryMode = 'AUTO' | 'JOIN' | 'BREAK'
+
+export type VoicePhraseInfo = {
+  phraseId: string
+  startCueNumber: number
+  endCueNumber: number
+  cueCount: number
+  hasAudio: boolean
+  needsRegeneration: boolean
+}
+
+export type VoiceBoundaryInfo = {
+  nextCueId: string
+  mode: VoiceBoundaryMode
+  effectiveMode: 'JOIN' | 'BREAK'
+  canJoin: boolean
+  constraintMessage: string | null
+}
+
+export type VoiceTimingInfo = {
+  rawDurationSeconds: number
+  sourceDurationSeconds: number
+  targetDurationSeconds: number
+  effectiveWindowSeconds: number
+  renderDurationSeconds: number
+  leadingSilenceSeconds: number
+  trailingSilenceSeconds: number
+  trimStartSeconds: number
+  trimEndSeconds: number
+  borrowedGapSeconds: number
+  requiredTempo: number
+  appliedTempo: number | null
+  paddingSeconds: number
+  baseTtsSpeed: number
+  appliedTtsSpeed: number
+  phraseId: string | null
+  resolutionAction: string
+  status: 'NATURAL' | 'PADDED' | 'GAP_FITTED' | 'COMPRESSED' | 'REVIEW_REQUIRED' | 'INVALID'
+  severity: 'INFO' | 'WARNING' | 'ERROR'
+  message: string
+  suggestedMaximumCharacters: number | null
+  analyzedAtUtc: string
 }
 
 export type ToastMessage = {
@@ -230,6 +383,20 @@ export type ToastMessage = {
   title: string
   description: string
   tone?: 'info' | 'success' | 'warning'
+}
+
+export type AppUpdateState = {
+  status: 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'installing' | 'current' | 'error'
+  currentVersion: string
+  latestVersion: string | null
+  updateAvailable: boolean
+  mandatory: boolean
+  progressPercent: number
+  bytesDownloaded: number
+  totalBytes: number
+  releaseNotes: string | null
+  errorCode: string | null
+  message: string
 }
 
 export type AccountInfo = {
@@ -267,6 +434,52 @@ export type EntitlementsInfo = {
   quota: QuotaInfo
   features: string[]
   evaluatedAtUtc: string
+}
+
+export type PlanCloudOptionInfo = {
+  providerCode: string
+  allocationMode: string
+  monthlyTokenLimit: number
+  allowedModels: string[]
+  allowSharedFallback: boolean
+}
+
+export type PlanCatalogItemInfo = {
+  code: string
+  displayName: string
+  description: string | null
+  priceAmount: number
+  currencyCode: string
+  billingPeriodDays: number
+  monthlyQuotaMinutes: number | null
+  maxVideoMinutes: number | null
+  features: string[]
+  cloudOptions: PlanCloudOptionInfo[]
+}
+
+export type PurchaseCheckoutInfo = {
+  orderId: string
+  orderNumber: string
+  orderStatus: string
+  paymentStatus: string
+  planCode: string
+  planName: string
+  transactionCode: string
+  bankName: string
+  bankShortName: string
+  accountNumber: string
+  accountName: string
+  transferContent: string
+  qrImageUrl: string
+  amount: number
+  currency: string
+  createdAtUtc: string
+  expiresAtUtc: string
+  paidAtUtc: string | null
+  isPaid: boolean
+  isExpired: boolean
+  message: string
+  reusedExistingOrder: boolean
 }
 
 export type UsageHistoryItem = {

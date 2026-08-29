@@ -18,17 +18,20 @@ internal sealed class TestFileService(string root) : IFileService
     public string CreateUniqueOutputPath(string outputDirectory, string title, string extension) =>
         Path.Combine(outputDirectory, $"{SanitizeFileName(title)}.{extension.TrimStart('.')}");
 
-    public string CreateJobTempDirectory(Guid jobId)
+    public string CreateJobTempDirectory(Guid jobId, string outputDirectory)
     {
-        var path = Path.Combine(TempDirectory, $"job_{jobId:N}");
+        var path = Path.Combine(outputDirectory, ".bilibili-temp", $"job_{jobId:N}");
         Directory.CreateDirectory(path);
         return path;
     }
 
-    public Task CleanupJobTempDirectoryAsync(Guid jobId, CancellationToken cancellationToken = default)
+    public Task CleanupJobTempDirectoryAsync(
+        Guid jobId,
+        string outputDirectory,
+        CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var path = Path.Combine(TempDirectory, $"job_{jobId:N}");
+        var path = Path.Combine(outputDirectory, ".bilibili-temp", $"job_{jobId:N}");
         if (Directory.Exists(path))
         {
             Directory.Delete(path, recursive: true);
@@ -90,7 +93,8 @@ internal sealed class TestFFmpegRunner(
     public Task<FFmpegRunResult> RunAsync(
         string executablePath,
         IReadOnlyList<string> arguments,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IProgress<string>? standardOutputProgress = null)
     {
         Calls++;
         return callback?.Invoke(executablePath, arguments, cancellationToken) ??

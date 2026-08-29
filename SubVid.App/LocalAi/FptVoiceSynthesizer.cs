@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -10,17 +12,21 @@ public sealed class VoiceSynthesisException(
     string code,
     string message,
     bool retryable = true,
-    Exception? innerException = null)
+    Exception? innerException = null,
+    TimeSpan? retryAfter = null)
     : Exception(message, innerException)
 {
     public string Code { get; } = code;
 
     public bool Retryable { get; } = retryable;
+
+    public TimeSpan? RetryAfter { get; } = retryAfter;
 }
 
 public sealed class FptVoiceSynthesizer : IIncrementalVoiceSynthesizer
 {
     public const string Endpoint = "https://api.fpt.ai/hmi/tts/v5";
+    public const int DefaultMaximumConcurrency = 3;
     private const int MaximumTextLength = 5000;
     private const long MaximumAudioBytes = 50L * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -29,19 +35,27 @@ public sealed class FptVoiceSynthesizer : IIncrementalVoiceSynthesizer
     private readonly TimeSpan _pollInterval;
     private readonly TimeSpan _pollTimeout;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+    private readonly int _maximumConcurrency;
 
     public FptVoiceSynthesizer(
         HttpClient httpClient,
         string apiKey,
         TimeSpan? pollInterval = null,
         TimeSpan? pollTimeout = null,
-        Func<TimeSpan, CancellationToken, Task>? delay = null)
+        Func<TimeSpan, CancellationToken, Task>? delay = null,
+        int maximumConcurrency = DefaultMaximumConcurrency)
     {
+        if (maximumConcurrency is < 1 or > 8)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maximumConcurrency));
+        }
+
         _httpClient = httpClient;
         _apiKey = RequireApiKey(apiKey);
         _pollInterval = pollInterval ?? TimeSpan.FromSeconds(3);
         _pollTimeout = pollTimeout ?? TimeSpan.FromMinutes(2);
         _delay = delay ?? Task.Delay;
+        _maximumConcurrency = maximumConcurrency;
     }
 
     public Task SynthesizeAsync(
@@ -54,11 +68,53 @@ public sealed class FptVoiceSynthesizer : IIncrementalVoiceSynthesizer
         Func<VoiceSynthesisRequest, ValueTask> onCompleted,
         CancellationToken cancellationToken)
     {
-        foreach (var item in items)
+        if (items.Count == 0)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            await SynthesizeOneAsync(item, cancellationToken);
-            await onCompleted(item);
+            return;
+        }
+
+        using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var errors = new ConcurrentQueue<Exception>();
+        var nextIndex = -1;
+        var workers = Enumerable.Range(0, Math.Min(_maximumConcurrency, items.Count))
+            .Select(_ => RunWorkerAsync())
+            .ToArray();
+        await Task.WhenAll(workers);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (errors.TryDequeue(out var error))
+        {
+            ExceptionDispatchInfo.Capture(error).Throw();
+        }
+
+        return;
+
+        async Task RunWorkerAsync()
+        {
+            while (!linkedCancellation.IsCancellationRequested)
+            {
+                var index = Interlocked.Increment(ref nextIndex);
+                if (index >= items.Count)
+                {
+                    return;
+                }
+
+                try
+                {
+                    var item = items[index];
+                    await SynthesizeOneAsync(item, linkedCancellation.Token);
+                    await onCompleted(item);
+                }
+                catch (OperationCanceledException) when (linkedCancellation.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception exception)
+                {
+                    errors.Enqueue(exception);
+                    await linkedCancellation.CancelAsync();
+                    return;
+                }
+            }
         }
     }
 
@@ -129,6 +185,36 @@ public sealed class FptVoiceSynthesizer : IIncrementalVoiceSynthesizer
         int speed,
         CancellationToken cancellationToken)
     {
+        const int maximumAttempts = 4;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await SubmitOnceAsync(text, voice, speed, cancellationToken);
+            }
+            catch (VoiceSynthesisException exception) when (
+                attempt < maximumAttempts
+                && exception.Retryable
+                && exception.Code is "FPT_RATE_LIMITED"
+                    or "FPT_SERVICE_UNAVAILABLE"
+                    or "FPT_NETWORK_TIMEOUT"
+                    or "FPT_NETWORK_ERROR")
+            {
+                var fallback = TimeSpan.FromSeconds(Math.Pow(2, attempt - 1));
+                var delay = exception.RetryAfter is { } retryAfter && retryAfter > TimeSpan.Zero
+                    ? TimeSpan.FromSeconds(Math.Min(30, retryAfter.TotalSeconds))
+                    : fallback;
+                await _delay(delay, cancellationToken);
+            }
+        }
+    }
+
+    private async Task<FptAcceptedRequest> SubmitOnceAsync(
+        string text,
+        string voice,
+        int speed,
+        CancellationToken cancellationToken)
+    {
         using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint);
         request.Headers.TryAddWithoutValidation("api_key", _apiKey);
         request.Headers.TryAddWithoutValidation("voice", voice);
@@ -160,7 +246,7 @@ public sealed class FptVoiceSynthesizer : IIncrementalVoiceSynthesizer
         {
             if (!response.IsSuccessStatusCode)
             {
-                throw CreateStatusException(response.StatusCode);
+                throw CreateStatusException(response.StatusCode, response.Headers.RetryAfter);
             }
 
             FptSubmitResponse? payload;
@@ -217,6 +303,7 @@ public sealed class FptVoiceSynthesizer : IIncrementalVoiceSynthesizer
                 continue;
             }
 
+            var nextDelay = _pollInterval;
             using (response)
             {
                 if (response.IsSuccessStatusCode)
@@ -242,6 +329,11 @@ public sealed class FptVoiceSynthesizer : IIncrementalVoiceSynthesizer
 
                 if ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.TooManyRequests)
                 {
+                    if (ResolveRetryAfter(response.Headers.RetryAfter) is { } retryAfter
+                        && retryAfter > TimeSpan.Zero)
+                    {
+                        nextDelay = TimeSpan.FromSeconds(Math.Min(30, retryAfter.TotalSeconds));
+                    }
                     consecutiveServerErrors++;
                     if (consecutiveServerErrors >= 5)
                     {
@@ -256,7 +348,7 @@ public sealed class FptVoiceSynthesizer : IIncrementalVoiceSynthesizer
                 }
             }
 
-            await _delay(_pollInterval, cancellationToken);
+            await _delay(nextDelay, cancellationToken);
         }
 
         throw new VoiceSynthesisException(
@@ -344,7 +436,9 @@ public sealed class FptVoiceSynthesizer : IIncrementalVoiceSynthesizer
         return uri;
     }
 
-    private static VoiceSynthesisException CreateStatusException(HttpStatusCode statusCode) => statusCode switch
+    private static VoiceSynthesisException CreateStatusException(
+        HttpStatusCode statusCode,
+        RetryConditionHeaderValue? retryAfter = null) => statusCode switch
     {
         HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => new(
             "FPT_API_KEY_INVALID",
@@ -356,7 +450,8 @@ public sealed class FptVoiceSynthesizer : IIncrementalVoiceSynthesizer
             retryable: false),
         HttpStatusCode.TooManyRequests => new(
             "FPT_RATE_LIMITED",
-            "FPT.AI đang giới hạn số yêu cầu. Hãy thử lại sau."),
+            "FPT.AI đang giới hạn số yêu cầu. Hãy thử lại sau.",
+            retryAfter: ResolveRetryAfter(retryAfter)),
         HttpStatusCode.BadRequest => new(
             "FPT_REQUEST_REJECTED",
             "FPT.AI từ chối nội dung, giọng hoặc tốc độ đã chọn.",
@@ -368,6 +463,18 @@ public sealed class FptVoiceSynthesizer : IIncrementalVoiceSynthesizer
             "FPT_HTTP_ERROR",
             $"FPT.AI trả về lỗi HTTP {(int)statusCode}.")
     };
+
+    private static TimeSpan? ResolveRetryAfter(RetryConditionHeaderValue? value)
+    {
+        if (value?.Delta is { } delta)
+        {
+            return delta;
+        }
+
+        return value?.Date is { } date
+            ? date - DateTimeOffset.UtcNow
+            : null;
+    }
 
     private static string MapProviderError(int? error) => error switch
     {

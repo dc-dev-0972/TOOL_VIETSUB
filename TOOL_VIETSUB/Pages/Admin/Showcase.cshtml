@@ -1,0 +1,177 @@
+@page
+@model TOOL_VIETSUB.Pages.Admin.ShowcaseModel
+@using TOOL_VIETSUB.Showcase
+@{
+    Layout = "_AdminLayout";
+    ViewData["Title"] = "Quản lý showcase video";
+}
+
+<section class="admin-page-heading">
+    <div>
+        <span class="server-eyebrow">MARKETING SHOWCASE</span>
+        <h1>Quản lý video trên landing page</h1>
+        <p>Tải video lên, xem trước và chọn đúng một bản đang hiển thị cho từng nhóm tính năng.</p>
+    </div>
+    <div class="admin-session-chip"><span>●</span><div><small>ĐANG ĐĂNG NHẬP</small><strong>@User.Identity?.Name</strong></div></div>
+</section>
+
+@if (!string.IsNullOrWhiteSpace(Model.SuccessMessage))
+{
+    <div class="server-notice success-notice">✓ @Model.SuccessMessage</div>
+}
+<div asp-validation-summary="ModelOnly" class="validation-summary admin-validation showcase-validation"></div>
+
+@if (!Model.SchemaReady)
+{
+    <section class="admin-panel showcase-schema-warning">
+        <header><div><span>!</span><strong>Database showcase chưa sẵn sàng</strong></div><small>MIGRATION REQUIRED</small></header>
+        <div class="admin-panel-body">
+            <p>Chạy file <code>TOOL_VIETSUB_SHOWCASE_V10.sql</code> trên database test trước, xác minh rồi mới triển khai vào production.</p>
+        </div>
+    </section>
+}
+else
+{
+    <section class="showcase-admin-overview" aria-label="Trạng thái năm nhóm showcase">
+        @foreach (var category in Model.Categories)
+        {
+            var published = Model.Videos.FirstOrDefault(item =>
+                item.CategoryCode == category.Code && item.StatusCode == ShowcaseVideoStatuses.Published);
+            <article class="showcase-category-chip @(published is null ? "is-empty" : "is-ready")">
+                <span>@category.SortOrder</span>
+                <div><strong>@category.Label</strong><small>@(published?.Title ?? "Chưa có video publish")</small></div>
+                <i></i>
+            </article>
+        }
+    </section>
+
+    <section class="showcase-admin-layout">
+        <form method="post" enctype="multipart/form-data" asp-page-handler="Upload" class="admin-panel showcase-upload-card">
+            <header><div><span>＋</span><strong>Thêm video mới</strong></div><small>DRAFT / PUBLISH</small></header>
+            <div class="admin-panel-body">
+                <label class="server-field">
+                    <span>Nhóm hiển thị</span>
+                    <select asp-for="Upload.CategoryCode" data-showcase-category-select>
+                        @foreach (var category in Model.Categories)
+                        {
+                            <option value="@category.Code"
+                                    data-title="@category.DefaultTitle"
+                                    data-description="@category.DefaultDescription"
+                                    data-sort="@category.SortOrder">@category.Label</option>
+                        }
+                    </select>
+                    <small><span asp-validation-for="Upload.CategoryCode"></span></small>
+                </label>
+
+                <label class="server-field">
+                    <span>Tiêu đề</span>
+                    <input asp-for="Upload.Title" maxlength="120" data-showcase-upload-title />
+                    <small><span asp-validation-for="Upload.Title"></span></small>
+                </label>
+                <label class="server-field">
+                    <span>Mô tả</span>
+                    <textarea asp-for="Upload.Description" maxlength="500" rows="4" data-showcase-upload-description></textarea>
+                    <small><span asp-validation-for="Upload.Description"></span></small>
+                </label>
+
+                <div class="showcase-file-grid">
+                    <label class="showcase-file-field">
+                        <span><strong>Video</strong><small>MP4 hoặc WebM · tối đa @Model.MaxVideoMegabytes MB</small></span>
+                        <input asp-for="Upload.VideoFile" type="file" accept="video/mp4,video/webm" required />
+                        <em asp-validation-for="Upload.VideoFile"></em>
+                    </label>
+                    <label class="showcase-file-field">
+                        <span><strong>Ảnh đại diện</strong><small>JPEG, PNG hoặc WebP · tối đa @Model.MaxPosterMegabytes MB</small></span>
+                        <input asp-for="Upload.PosterFile" type="file" accept="image/jpeg,image/png,image/webp" />
+                        <em asp-validation-for="Upload.PosterFile"></em>
+                    </label>
+                </div>
+
+                <label class="server-field showcase-sort-field">
+                    <span>Thứ tự</span>
+                    <input asp-for="Upload.SortOrder" type="number" min="0" max="10000" data-showcase-upload-sort />
+                    <small><span asp-validation-for="Upload.SortOrder"></span></small>
+                </label>
+                <label class="admin-checkbox showcase-publish-toggle">
+                    <input asp-for="Upload.PublishNow" />
+                    <span><i></i></span>
+                    <div><strong>Publish ngay sau khi tải</strong><small>Video đang publish trong cùng nhóm sẽ tự chuyển sang Hidden.</small></div>
+                </label>
+
+                <div class="showcase-upload-note"><span>✓</span><p>Server kiểm tra nội dung file, không tin MIME hoặc phần mở rộng do trình duyệt gửi lên.</p></div>
+                <button type="submit" class="admin-upgrade-submit showcase-upload-submit">
+                    <span>↑</span><strong>Tải video lên</strong><span>→</span>
+                </button>
+            </div>
+        </form>
+
+        <div class="showcase-video-list">
+            <header class="showcase-list-heading">
+                <div><span class="server-eyebrow">MEDIA LIBRARY</span><h2>Video đã tải lên</h2></div>
+                <strong>@Model.Videos.Count video</strong>
+            </header>
+
+            @if (Model.Videos.Count == 0)
+            {
+                <div class="admin-panel showcase-empty-state">
+                    <span>▶</span><strong>Chưa có video showcase</strong><p>Tải video đầu tiên bằng biểu mẫu bên trái. Landing page sẽ hiển thị trạng thái chờ cho đến khi một video được publish.</p>
+                </div>
+            }
+
+            @foreach (var video in Model.Videos)
+            {
+                var category = ShowcaseCatalog.GetRequired(video.CategoryCode);
+                <article class="admin-panel showcase-video-card" id="video-@video.VideoId">
+                    <header>
+                        <div><span>▶</span><strong>@category.Label</strong></div>
+                        <small class="showcase-status showcase-status--@video.StatusCode.ToLowerInvariant()">@video.StatusCode</small>
+                    </header>
+                    <div class="showcase-video-card__body">
+                        <div class="showcase-admin-preview">
+                            <video controls playsinline preload="metadata"
+                                   poster="@(video.HasPoster ? $"/Admin/ShowcaseMedia/{video.VideoId}/poster" : null)">
+                                <source src="/Admin/ShowcaseMedia/@video.VideoId/video" type="@video.ContentType" />
+                            </video>
+                            <div><span>@video.OriginalFileName</span><small>@((video.FileSizeBytes / 1024d / 1024d).ToString("0.0")) MB · cập nhật @video.UpdatedAtUtc.ToLocalTime().ToString("dd/MM/yyyy HH:mm")</small></div>
+                        </div>
+
+                        <form method="post" asp-page-handler="Update" class="showcase-edit-form">
+                            <input type="hidden" name="Edit.VideoId" value="@video.VideoId" />
+                            <input type="hidden" name="Edit.RowVersion" value="@video.RowVersion" />
+                            <label><span>Nhóm</span><select name="Edit.CategoryCode">
+                                @foreach (var option in Model.Categories)
+                                {
+                                    <option value="@option.Code" selected="@(option.Code == video.CategoryCode ? "selected" : null)">@option.Label</option>
+                                }
+                            </select></label>
+                            <label><span>Tiêu đề</span><input name="Edit.Title" value="@video.Title" maxlength="120" /></label>
+                            <label class="is-wide"><span>Mô tả</span><textarea name="Edit.Description" maxlength="500" rows="3">@video.Description</textarea></label>
+                            <label><span>Thứ tự</span><input name="Edit.SortOrder" value="@video.SortOrder" type="number" min="0" max="10000" /></label>
+                            <button type="submit">Lưu thông tin</button>
+                        </form>
+
+                        <div class="showcase-card-actions">
+                            @if (video.StatusCode != ShowcaseVideoStatuses.Published)
+                            {
+                                <form method="post" asp-page-handler="Publish" asp-route-id="@video.VideoId">
+                                    <button type="submit" class="is-primary">Publish</button>
+                                </form>
+                            }
+                            else
+                            {
+                                <form method="post" asp-page-handler="Hide" asp-route-id="@video.VideoId">
+                                    <button type="submit">Ẩn khỏi landing</button>
+                                </form>
+                            }
+                            <a href="/Admin/ShowcaseMedia/@video.VideoId/video" target="_blank" rel="noopener">Mở file</a>
+                            <form method="post" asp-page-handler="Delete" asp-route-id="@video.VideoId"
+                                  onsubmit="return confirm('Xoá video này và file media liên quan? Thao tác không thể hoàn tác.');">
+                                <button type="submit" class="is-danger">Xoá</button>
+                            </form>
+                        </div>
+                    </div>
+                </article>
+            }
+        </div>
+    </section>
+}

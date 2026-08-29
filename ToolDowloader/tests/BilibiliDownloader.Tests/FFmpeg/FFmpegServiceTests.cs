@@ -82,6 +82,36 @@ public sealed class FFmpegServiceTests
         Assert.Contains("Invalid input data", exception.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task MergeVideoAudioAsync_ReportsProgressFromFfmpegOutput()
+    {
+        using var directory = new TemporaryDirectory();
+        var executable = CreateFile(directory.Path, "ffmpeg.exe", [1]);
+        var video = CreateFile(directory.Path, "video.part", [1]);
+        var audio = CreateFile(directory.Path, "audio.part", [2]);
+        var output = Path.Combine(directory.Path, "output.mp4");
+        var runner = new FakeRunner(
+            (_, arguments, _) =>
+            {
+                File.WriteAllBytes(arguments[^1], [1, 2]);
+                return Task.FromResult(new FFmpegRunResult(0, string.Empty, string.Empty));
+            },
+            ["out_time_us=50000000", "progress=continue", "progress=end"]);
+        var service = CreateService(runner, executable);
+        var reports = new List<double>();
+
+        await service.MergeVideoAudioAsync(
+            video,
+            audio,
+            output,
+            CancellationToken.None,
+            TimeSpan.FromSeconds(100),
+            new InlineProgress<double>(reports.Add));
+
+        Assert.Contains(reports, value => Math.Abs(value - 0.5) < 0.001);
+        Assert.Equal(1, reports[^1]);
+    }
+
     private static FFmpegService CreateService(IFFmpegProcessRunner runner, string ffmpegPath)
     {
         var discovery = new FakeDiscoveryService(runner);
@@ -101,7 +131,8 @@ public sealed class FFmpegServiceTests
     }
 
     private sealed class FakeRunner(
-        Func<string, IReadOnlyList<string>, CancellationToken, Task<FFmpegRunResult>>? callback = null)
+        Func<string, IReadOnlyList<string>, CancellationToken, Task<FFmpegRunResult>>? callback = null,
+        IReadOnlyList<string>? progressLines = null)
         : IFFmpegProcessRunner
     {
         public IReadOnlyList<string> LastArguments { get; private set; } = [];
@@ -109,12 +140,23 @@ public sealed class FFmpegServiceTests
         public Task<FFmpegRunResult> RunAsync(
             string executablePath,
             IReadOnlyList<string> arguments,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            IProgress<string>? standardOutputProgress = null)
         {
             LastArguments = arguments;
+            foreach (var line in progressLines ?? [])
+            {
+                standardOutputProgress?.Report(line);
+            }
+
             return callback?.Invoke(executablePath, arguments, cancellationToken) ??
                 Task.FromResult(new FFmpegRunResult(0, "ffmpeg version test", string.Empty));
         }
+    }
+
+    private sealed class InlineProgress<T>(Action<T> action) : IProgress<T>
+    {
+        public void Report(T value) => action(value);
     }
 
     private sealed class FakeSettingsService(string ffmpegPath) : ISettingsService

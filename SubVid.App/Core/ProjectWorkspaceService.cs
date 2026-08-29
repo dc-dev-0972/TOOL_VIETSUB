@@ -241,6 +241,11 @@ public sealed class ProjectWorkspaceService
                     manifest.SubtitleTracks = storedTracks.ToList();
                 }
 
+                foreach (var job in manifest.Jobs.Where(job => job.ProjectId == Guid.Empty))
+                {
+                    job.ProjectId = manifest.ProjectId;
+                }
+
                 ValidateManifest(manifest);
                 if (loadSubtitles
                     && !string.Equals(candidate, manifestPath, StringComparison.OrdinalIgnoreCase))
@@ -263,12 +268,18 @@ public sealed class ProjectWorkspaceService
         return null;
     }
 
-    private async Task SaveCoreAsync(ProjectManifest manifest, CancellationToken cancellationToken)
+    private async Task SaveCoreAsync(
+        ProjectManifest manifest,
+        CancellationToken cancellationToken,
+        bool persistSubtitles = true)
     {
         ValidateManifest(manifest);
         CreateWorkspaceDirectories(manifest.ProjectId);
         manifest.UpdatedAtUtc = DateTime.UtcNow;
-        await _subtitleStore.SaveAsync(manifest, cancellationToken);
+        if (persistSubtitles)
+        {
+            await _subtitleStore.SaveAsync(manifest, cancellationToken);
+        }
 
         var manifestPath = _paths.GetProjectPath(manifest.ProjectId, ManifestFileName);
         var temporaryPath = manifestPath + ".tmp";
@@ -313,6 +324,44 @@ public sealed class ProjectWorkspaceService
                     // Cleanup must not replace a successful save or its root error.
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Persists manifest/job/artifact metadata without rebuilding the subtitle
+    /// snapshot. Long-running media jobs use this when subtitle cues are unchanged.
+    /// </summary>
+    public async Task SaveManifestAsync(
+        ProjectManifest manifest,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateManifest(manifest);
+        var projectLock = _projectLocks.GetOrAdd(manifest.ProjectId, _ => new SemaphoreSlim(1, 1));
+        await projectLock.WaitAsync(cancellationToken);
+        try
+        {
+            await SaveCoreAsync(manifest, cancellationToken, persistSubtitles: false);
+        }
+        finally
+        {
+            projectLock.Release();
+        }
+    }
+
+    public async Task<ProjectManifest> LoadForBackgroundAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        var projectLock = _projectLocks.GetOrAdd(projectId, _ => new SemaphoreSlim(1, 1));
+        await projectLock.WaitAsync(cancellationToken);
+        try
+        {
+            return await LoadBestManifestAsync(projectId, cancellationToken)
+                ?? throw new FileNotFoundException("Không tìm thấy dự án để xử lý nền.");
+        }
+        finally
+        {
+            projectLock.Release();
         }
     }
 
@@ -398,6 +447,11 @@ public sealed class ProjectWorkspaceService
         _ = NormalizeName(manifest.Name);
         manifest.SchemaVersion = 2;
         manifest.Settings ??= new ProjectSettings();
+        manifest.Settings.OcrRegion = OcrRegionResolver.Normalize(
+            manifest.Settings.OcrRegion,
+            manifest.Settings.OcrCropTopRatio);
+        manifest.Settings.OcrProcessingProfile = OcrProcessingProfiles.Normalize(
+            manifest.Settings.OcrProcessingProfile);
         manifest.Settings.VoiceSpeed = Math.Clamp(manifest.Settings.VoiceSpeed, -3, 3);
         manifest.Settings.VoiceTimelinePreferredTempo = double.IsFinite(
             manifest.Settings.VoiceTimelinePreferredTempo)
@@ -426,6 +480,31 @@ public sealed class ProjectWorkspaceService
             manifest.Settings.VoicePhraseMaximumDurationSeconds)
             ? Math.Clamp(manifest.Settings.VoicePhraseMaximumDurationSeconds, 1, 20)
             : 8;
+        manifest.Settings.BackgroundMusicVolumePercent = NormalizeFinite(
+            manifest.Settings.BackgroundMusicVolumePercent,
+            0,
+            100,
+            20);
+        manifest.Settings.BackgroundMusicStartSeconds = NormalizeFinite(
+            manifest.Settings.BackgroundMusicStartSeconds,
+            0,
+            24 * 60 * 60,
+            0);
+        manifest.Settings.BackgroundMusicTrimStartSeconds = NormalizeFinite(
+            manifest.Settings.BackgroundMusicTrimStartSeconds,
+            0,
+            24 * 60 * 60,
+            0);
+        manifest.Settings.BackgroundMusicFadeInSeconds = NormalizeFinite(
+            manifest.Settings.BackgroundMusicFadeInSeconds,
+            0,
+            30,
+            1);
+        manifest.Settings.BackgroundMusicFadeOutSeconds = NormalizeFinite(
+            manifest.Settings.BackgroundMusicFadeOutSeconds,
+            0,
+            30,
+            2);
         foreach (var timing in manifest.SubtitleTracks
             .SelectMany(track => track.Cues)
             .Select(cue => cue.VoiceTiming)
@@ -560,4 +639,7 @@ public sealed class ProjectWorkspaceService
         && region.Height >= 0.04
         && region.X + region.Width <= 1.000001
         && region.Y + region.Height <= 1.000001;
+
+    private static double NormalizeFinite(double value, double minimum, double maximum, double fallback) =>
+        double.IsFinite(value) ? Math.Clamp(value, minimum, maximum) : fallback;
 }

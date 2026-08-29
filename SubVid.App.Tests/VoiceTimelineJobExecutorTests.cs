@@ -212,6 +212,73 @@ public sealed class VoiceTimelineJobExecutorTests : IDisposable
     }
 
     [Fact]
+    public async Task ExecuteAsync_RetryReusesCompletedLongFormPartitions()
+    {
+        const int cueCount = 501;
+        var paths = new AppPaths(_root);
+        var workspace = new ProjectWorkspaceService(paths);
+        var project = await workspace.CreateAsync(Guid.NewGuid(), "Resumable partitioned voice timeline");
+        project.Settings.VoicePhraseSynthesisEnabled = false;
+        project.SourceVideo = new LocalMediaReference
+        {
+            FileName = "source.mp4",
+            Metadata = new MediaMetadata { DurationSeconds = 1 },
+        };
+        var waveBytes = CreateWave(sampleRate: 16_000, durationMilliseconds: 10);
+        var waveHash = Convert.ToHexString(SHA256.HashData(waveBytes)).ToLowerInvariant();
+        var relativePath = Path.Combine("voice", "shared-resume-cue.wav");
+        await File.WriteAllBytesAsync(paths.GetProjectPath(project.ProjectId, relativePath), waveBytes);
+        var track = new SubtitleDocument { LanguageCode = "vi" };
+        for (var index = 0; index < cueCount; index++)
+        {
+            var cue = new SubtitleCue
+            {
+                StartMilliseconds = index,
+                EndMilliseconds = index + 1,
+                TranslatedText = $"Câu {index + 1}",
+            };
+            track.Cues.Add(cue);
+            project.AudioTracks.Add(new LocalMediaReference
+            {
+                CueId = cue.CueId,
+                Role = "VOICE_CUE",
+                WorkspaceRelativePath = relativePath,
+                SizeBytes = waveBytes.Length,
+                Sha256 = waveHash,
+                SourceSubtitleTrackId = track.TrackId,
+                SourceSubtitleTrackRevision = track.Revision,
+                ArtifactStatus = SubtitleArtifactStatuses.Ready,
+                Metadata = new MediaMetadata { DurationSeconds = 0.01, HasAudio = true },
+            });
+        }
+
+        project.SubtitleTracks.Add(track);
+        await workspace.SaveAsync(project);
+        var job = new LocalJob
+        {
+            JobType = "SYNTHESIZE_VOICE_LOCAL",
+            Steps = [new LocalJobStep { Code = "SYNC_VOICE" }],
+        };
+        var failingRunner = new DurationAwareFfmpegRunner(failOnCall: 2);
+
+        await Assert.ThrowsAsync<IOException>(() =>
+            new VoiceTimelineJobExecutor(paths, workspace, project, "ffmpeg-test.exe", failingRunner)
+                .ExecuteAsync(job, _ => ValueTask.CompletedTask, CancellationToken.None));
+        Assert.Single(Directory.EnumerateFiles(
+            paths.GetProjectPath(project.ProjectId, "temp"),
+            $"voice-stem-{job.JobId:N}-*.wav"));
+
+        var retryRunner = new DurationAwareFfmpegRunner();
+        await new VoiceTimelineJobExecutor(paths, workspace, project, "ffmpeg-test.exe", retryRunner)
+            .ExecuteAsync(job, _ => ValueTask.CompletedTask, CancellationToken.None);
+
+        Assert.Equal(1, retryRunner.CallCount);
+        Assert.Empty(Directory.EnumerateFiles(
+            paths.GetProjectPath(project.ProjectId, "temp"),
+            $"voice-stem-{job.JobId:N}-*.wav"));
+    }
+
+    [Fact]
     public async Task WavePcmConcatenator_JoinsStereoStemsWithoutASecondFfmpegPass()
     {
         Directory.CreateDirectory(_root);
@@ -676,6 +743,35 @@ public sealed class VoiceTimelineJobExecutorTests : IDisposable
                 ? arguments[^1]
                 : Path.Combine(workingDirectory!, arguments[^1]);
             await File.WriteAllBytesAsync(outputPath, CreateWave(48_000, 100, channels: 2), cancellationToken);
+            await reportProgress(100);
+        }
+    }
+
+    private sealed class DurationAwareFfmpegRunner(int? failOnCall = null) : IFfmpegProgressRunner
+    {
+        public int CallCount { get; private set; }
+
+        public async Task RunAsync(
+            string ffmpegPath,
+            IReadOnlyList<string> arguments,
+            double durationSeconds,
+            Func<double, ValueTask> reportProgress,
+            CancellationToken cancellationToken,
+            string? workingDirectory = null)
+        {
+            CallCount++;
+            if (CallCount == failOnCall)
+            {
+                throw new IOException("Simulated interrupted partition render.");
+            }
+
+            var outputPath = Path.IsPathRooted(arguments[^1])
+                ? arguments[^1]
+                : Path.Combine(workingDirectory!, arguments[^1]);
+            await File.WriteAllBytesAsync(
+                outputPath,
+                CreateWave(48_000, Math.Max(1, (int)Math.Round(durationSeconds * 1_000)), channels: 2),
+                cancellationToken);
             await reportProgress(100);
         }
     }

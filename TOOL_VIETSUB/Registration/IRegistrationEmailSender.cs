@@ -8,4 +8,11 @@ public interface IRegistrationEmailSender
         string otp,
         DateTime expiresAtUtc,
         CancellationToken cancellationToken);
+
+    Task SendPasswordResetOtpAsync(
+        string recipientEmail,
+        string displayName,
+        string otp,
+        DateTime expiresAtUtc,
+        CancellationToken cancellationToken);
 }

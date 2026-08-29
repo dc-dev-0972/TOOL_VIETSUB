@@ -84,7 +84,11 @@ public sealed class ProjectSettings
 
     public double OcrCropTopRatio { get; set; } = 0.60;
 
+    public OcrRegionSettings? OcrRegion { get; set; }
+
     public int OcrSampleIntervalMilliseconds { get; set; } = 500;
+
+    public string OcrProcessingProfile { get; set; } = OcrProcessingProfiles.Balanced;
 
     public string TranslationTarget { get; set; } = "vi";
 
@@ -136,6 +140,22 @@ public sealed class ProjectSettings
     public bool VietnameseVoiceEnabled { get; set; } = true;
 
     public double VietnameseVoiceVolumePercent { get; set; } = 100;
+
+    public bool BackgroundMusicEnabled { get; set; }
+
+    public double BackgroundMusicVolumePercent { get; set; } = 20;
+
+    public bool BackgroundMusicLoopEnabled { get; set; } = true;
+
+    public double BackgroundMusicStartSeconds { get; set; }
+
+    public double BackgroundMusicTrimStartSeconds { get; set; }
+
+    public double BackgroundMusicFadeInSeconds { get; set; } = 1;
+
+    public double BackgroundMusicFadeOutSeconds { get; set; } = 2;
+
+    public bool BackgroundMusicDuckingEnabled { get; set; } = true;
 
     public bool VietnameseSubtitlesEnabled { get; set; } = true;
 
@@ -501,6 +521,17 @@ public sealed class SubtitleCue
     public VoiceTimingAnalysis? VoiceTiming { get; set; }
 }
 
+public sealed class OcrRegionSettings
+{
+    public double X { get; set; }
+
+    public double Y { get; set; } = 0.60;
+
+    public double Width { get; set; } = 1;
+
+    public double Height { get; set; } = 0.40;
+}
+
 public static class VoicePhraseBoundaryModes
 {
     public const string Auto = "AUTO";
@@ -607,6 +638,8 @@ public sealed class LocalJob
 {
     public Guid JobId { get; set; } = Guid.NewGuid();
 
+    public Guid ProjectId { get; set; }
+
     public string JobType { get; set; } = "FULL_PIPELINE";
 
     public LocalJobStatus Status { get; set; } = LocalJobStatus.Pending;
@@ -618,6 +651,8 @@ public sealed class LocalJob
     public int MaxAttempts { get; set; } = 3;
 
     public string? CurrentStep { get; set; }
+
+    public string? ProgressMessage { get; set; }
 
     public string? ErrorCode { get; set; }
 
@@ -653,7 +688,42 @@ public sealed class LocalJob
 
     public VoiceSynthesisJobMetrics? VoiceMetrics { get; set; }
 
+    public RecognitionJobMetrics? RecognitionMetrics { get; set; }
+
     public List<CloudUsageSettlement> CloudSettlements { get; set; } = [];
+}
+
+public sealed class RecognitionJobMetrics
+{
+    public string Engine { get; set; } = string.Empty;
+
+    public double MediaDurationSeconds { get; set; }
+
+    public double ElapsedSeconds { get; set; }
+
+    public double RealtimeFactor { get; set; }
+
+    public int ReusedFrames { get; set; }
+
+    public int ProcessedFrames { get; set; }
+
+    public int RecognizedFrames { get; set; }
+
+    public int EffectiveSampleIntervalMilliseconds { get; set; }
+
+    public string ProcessingProfile { get; set; } = string.Empty;
+
+    public double FrameExtractionSeconds { get; set; }
+
+    public double ChangeDetectionSeconds { get; set; }
+
+    public double OcrInferenceSeconds { get; set; }
+
+    public double AverageOcrMilliseconds { get; set; }
+
+    public int DirectRecognitionFrames { get; set; }
+
+    public int FullDetectionFrames { get; set; }
 }
 
 public sealed class CloudUsageSettlement
@@ -712,6 +782,14 @@ public sealed class VoiceSynthesisJobMetrics
     public int TotalCues { get; set; }
 
     public int TimingWarningCues { get; set; }
+
+    public double ElapsedSeconds { get; set; }
+
+    public double SynthesisSeconds { get; set; }
+
+    public double PersistenceSeconds { get; set; }
+
+    public double AverageMillisecondsPerCue { get; set; }
 }
 
 public sealed class TranslationJobMetrics

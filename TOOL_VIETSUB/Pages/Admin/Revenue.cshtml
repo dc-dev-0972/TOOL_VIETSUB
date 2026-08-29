@@ -1,0 +1,189 @@
+@page
+@model TOOL_VIETSUB.Pages.Admin.RevenueModel
+@using System.Globalization
+@using TOOL_VIETSUB.Finance
+@using TOOL_VIETSUB.Models
+@{
+    Layout = "_AdminLayout";
+    ViewData["Title"] = "Doanh thu & lợi nhuận";
+    var overview = Model.Report.Overview;
+    var totalCosts = overview.PaymentFeeVnd + overview.UsageCostVnd + overview.OperatingCostVnd;
+    var chartMax = Math.Max(1m, Model.Report.Trend.SelectMany(item => new[] { Math.Abs(item.RevenueVnd), Math.Abs(item.ProfitVnd) }).DefaultIfEmpty(1m).Max());
+    var localNow = FinancialReportingClock.ToLocalDateTime(DateTime.UtcNow).ToString("yyyy-MM-ddTHH:mm");
+    string Money(decimal value) => $"{value.ToString("N0", CultureInfo.GetCultureInfo("vi-VN"))} ₫";
+    string Percent(decimal value) => $"{value.ToString("0.##", CultureInfo.GetCultureInfo("vi-VN"))}%";
+    string Height(decimal value) => Math.Min(100m, Math.Abs(value) / chartMax * 100m).ToString("0.##", CultureInfo.InvariantCulture) + "%";
+    string AdjustmentName(string code) => AdminFinanceService.AdjustmentTypeDisplayName(code);
+}
+
+<section class="admin-finance-heading">
+    <div>
+        <span class="admin-kicker">FINANCIAL CONTROL</span>
+        <h1>Doanh thu &amp; <em>lợi nhuận</em></h1>
+        <p>Số liệu thực từ thanh toán, chi phí API/token/phút và các khoản điều chỉnh có audit.</p>
+    </div>
+    <div class="admin-finance-heading-actions">
+        <a asp-page="/Admin/Purchases"><svg class="admin-icon"><use href="#admin-icon-activity"></use></svg>Đối soát đơn</a>
+        <a asp-page="/Admin/Plans"><svg class="admin-icon"><use href="#admin-icon-plans"></use></svg>Cấu hình gói</a>
+    </div>
+</section>
+
+@if (!string.IsNullOrWhiteSpace(Model.SuccessMessage))
+{
+    <div class="admin-light-alert is-success" role="status"><span><svg class="admin-icon"><use href="#admin-icon-check"></use></svg></span><div><strong>Đã hoàn tất</strong><p>@Model.SuccessMessage</p></div></div>
+}
+@if (!string.IsNullOrWhiteSpace(Model.ErrorMessage))
+{
+    <div class="admin-light-alert is-error" role="alert"><span><svg class="admin-icon"><use href="#admin-icon-alert"></use></svg></span><div><strong>Không thể thực hiện</strong><p>@Model.ErrorMessage</p></div></div>
+}
+
+<section class="admin-finance-filter admin-glass-card">
+    <form method="get">
+        <label><span>Từ ngày</span><input asp-for="From" type="date" required /></label>
+        <label><span>Đến ngày</span><input asp-for="To" type="date" required /></label>
+        <label class="is-plan"><span>Gói dịch vụ</span><select asp-for="PlanId"><option value="">Tất cả gói</option>@foreach (var plan in Model.Report.Plans) { <option value="@plan.PlanId">@plan.DisplayName (@plan.PlanCode)@(plan.IsActive ? "" : " — đã tắt")</option> }</select></label>
+        <button type="submit"><svg class="admin-icon"><use href="#admin-icon-search"></use></svg>Áp dụng</button>
+        <div class="admin-finance-presets">
+            <a asp-route-From="@FinancialReportingClock.ToLocalDate(DateTime.UtcNow).AddDays(-6)" asp-route-To="@FinancialReportingClock.ToLocalDate(DateTime.UtcNow)" asp-route-PlanId="@Model.PlanId">7 ngày</a>
+            <a asp-route-From="@FinancialReportingClock.ToLocalDate(DateTime.UtcNow).AddDays(-29)" asp-route-To="@FinancialReportingClock.ToLocalDate(DateTime.UtcNow)" asp-route-PlanId="@Model.PlanId">30 ngày</a>
+        </div>
+    </form>
+</section>
+
+@if (overview.UnpricedUsageRows > 0 || overview.UnsupportedCurrencyOrders > 0)
+{
+    <section class="admin-finance-warning" role="status">
+        <svg class="admin-icon"><use href="#admin-icon-alert"></use></svg>
+        <div><strong>Lợi nhuận đang là số ước tính</strong><p>
+            @if (overview.UnpricedUsageRows > 0) { <span>@overview.UnpricedUsageRows.ToString("N0") usage chưa có đơn giá. </span> }
+            @if (overview.UnsupportedCurrencyOrders > 0) { <span>@overview.UnsupportedCurrencyOrders.ToString("N0") đơn không phải VND chưa được cộng doanh thu. </span> }
+            Hãy bổ sung bảng giá rồi chạy định giá dữ liệu cũ.
+        </p></div>
+    </section>
+}
+
+<section class="admin-finance-kpis" aria-label="Chỉ số tài chính">
+    <article class="is-revenue"><small>DOANH THU GỘP</small><strong>@Money(overview.GrossRevenueVnd)</strong><span>@overview.PaidOrders.ToString("N0") đơn · @overview.UniqueBuyers.ToString("N0") khách hàng</span></article>
+    <article class="is-net"><small>DOANH THU THUẦN</small><strong>@Money(overview.NetRevenueVnd)</strong><span>Hoàn @Money(overview.RefundVnd) · phí @Money(overview.PaymentFeeVnd)</span></article>
+    <article class="is-cost"><small>TỔNG CHI PHÍ</small><strong>@Money(totalCosts)</strong><span>API/phút @Money(overview.UsageCostVnd)</span></article>
+    <article class="@(overview.NetProfitVnd >= 0 ? "is-profit" : "is-loss")"><small>LỢI NHUẬN RÒNG</small><strong>@Money(overview.NetProfitVnd)</strong><span>Biên lợi nhuận @Percent(overview.MarginPercent)</span></article>
+</section>
+
+<section class="admin-finance-main-grid">
+    <article class="admin-glass-card admin-finance-chart-card">
+        <header><div><span class="admin-section-icon"><svg class="admin-icon"><use href="#admin-icon-activity"></use></svg></span><div><h2>Xu hướng doanh thu và lợi nhuận</h2><p>@Model.Report.FromDate.ToString("dd/MM/yyyy") — @Model.Report.ToDate.ToString("dd/MM/yyyy") · múi giờ Việt Nam</p></div></div><div class="admin-finance-legend"><span class="is-revenue">Doanh thu</span><span class="is-profit">Lợi nhuận</span></div></header>
+        <div class="admin-finance-chart-scroll">
+            <div class="admin-finance-chart" style="--finance-days:@Model.Report.Trend.Count">
+                @foreach (var item in Model.Report.Trend)
+                {
+                    <div class="admin-finance-chart-day" title="@item.Date.ToString("dd/MM/yyyy") · doanh thu @Money(item.RevenueVnd) · lợi nhuận @Money(item.ProfitVnd)">
+                        <div class="admin-finance-bars"><i class="is-revenue" style="height:@Height(item.RevenueVnd)"></i><i class="@(item.ProfitVnd < 0 ? "is-loss" : "is-profit")" style="height:@Height(item.ProfitVnd)"></i></div>
+                        <small>@item.Date.ToString("dd/MM")</small>
+                    </div>
+                }
+            </div>
+        </div>
+    </article>
+
+    <article class="admin-glass-card admin-finance-health-card">
+        <header><div><span class="admin-section-icon"><svg class="admin-icon"><use href="#admin-icon-check"></use></svg></span><div><h2>Độ phủ giá vốn</h2><p>Không che giấu usage thiếu đơn giá</p></div></div></header>
+        <div class="admin-finance-coverage"><strong>@Percent(overview.CostCoveragePercent)</strong><i><b style="width:@overview.CostCoveragePercent.ToString("0.##", CultureInfo.InvariantCulture)%"></b></i><span>@overview.PricedUsageRows.ToString("N0") đã định giá · @overview.UnpricedUsageRows.ToString("N0") còn thiếu</span></div>
+        <form method="post" asp-page-handler="Backfill">
+            <input asp-for="From" type="hidden" /><input asp-for="To" type="hidden" /><input asp-for="PlanId" type="hidden" />
+            <button type="submit" data-confirm="Định giá các usage chưa có snapshot trong khoảng đang xem?"><svg class="admin-icon"><use href="#admin-icon-refresh"></use></svg>Định giá dữ liệu cũ</button>
+        </form>
+        <p class="admin-finance-health-note">Mỗi lần xử lý tối đa 10.000 Cloud usage và 10.000 usage theo phút.</p>
+    </article>
+</section>
+
+<section class="admin-glass-card admin-finance-table-card">
+    <header><div><span class="admin-section-icon"><svg class="admin-icon"><use href="#admin-icon-plans"></use></svg></span><div><h2>Gói được mua nhiều nhất</h2><p>Nhóm ổn định theo PlanId, không bị tách khi đổi tên gói</p></div></div><span class="admin-count-pill">TOP @Math.Min(10, Model.Report.TopPlans.Count)</span></header>
+    <div class="admin-table-wrap"><table class="admin-modern-table admin-finance-table"><thead><tr><th>#</th><th>Gói</th><th>Lượt mua</th><th>Khách hàng</th><th>Doanh thu</th><th>Khấu trừ</th><th>Lợi nhuận</th></tr></thead><tbody>
+    @if (Model.Report.TopPlans.Count == 0) { <tr><td colspan="7"><div class="admin-table-empty">Chưa có giao dịch thành công trong khoảng đã chọn.</div></td></tr> }
+    @{ var rank = 0; }
+    @foreach (var plan in Model.Report.TopPlans) { rank++; <tr><td><span class="admin-finance-rank">@rank</span></td><td><strong>@plan.PlanName</strong><small>@plan.PlanCode</small></td><td><strong>@plan.PurchaseCount.ToString("N0")</strong></td><td>@plan.UniqueBuyers.ToString("N0")</td><td>@Money(plan.RevenueVnd)</td><td>@Money(plan.TotalDeductionsVnd)</td><td class="@(plan.ProfitVnd >= 0 ? "is-positive" : "is-negative")"><strong>@Money(plan.ProfitVnd)</strong></td></tr> }
+    </tbody></table></div>
+</section>
+
+<section class="admin-finance-two-columns">
+    <article class="admin-glass-card admin-finance-table-card">
+        <header><div><span class="admin-section-icon"><svg class="admin-icon"><use href="#admin-icon-tokens"></use></svg></span><div><h2>Chi phí theo nguồn</h2><p>Token, request, phút và khoản điều chỉnh</p></div></div></header>
+        <div class="admin-table-wrap"><table class="admin-modern-table"><thead><tr><th>Nguồn</th><th>Chi tiết</th><th>Bản ghi</th><th>Chi phí</th></tr></thead><tbody>
+        @if (Model.Report.CostBreakdown.Count == 0) { <tr><td colspan="4"><div class="admin-table-empty">Chưa có chi phí đã định giá.</div></td></tr> }
+        @foreach (var item in Model.Report.CostBreakdown) { <tr><td><span class="admin-provider-pill">@item.Provider</span></td><td>@item.Detail</td><td>@item.RecordCount.ToString("N0")</td><td><strong>@Money(item.AmountVnd)</strong></td></tr> }
+        </tbody></table></div>
+    </article>
+
+    <article class="admin-glass-card admin-finance-form-card">
+        <header><div><span class="admin-section-icon"><svg class="admin-icon"><use href="#admin-icon-plus"></use></svg></span><div><h2>Ghi khoản điều chỉnh</h2><p>Hoàn tiền, phí thanh toán hoặc chi phí vận hành</p></div></div></header>
+        <form method="post" asp-page-handler="CreateAdjustment" class="admin-finance-form">
+            <input asp-for="From" type="hidden" /><input asp-for="To" type="hidden" /><input asp-for="PlanId" type="hidden" />
+            <div class="admin-finance-form-grid">
+                <label><span>Loại khoản</span><select name="adjustmentTypeCode" required><option value="PAYMENT_FEE">Phí thanh toán</option><option value="REFUND">Hoàn tiền</option><option value="OPERATING_COST">Chi phí vận hành</option><option value="OTHER_COST">Chi phí khác</option></select></label>
+                <label><span>Mã đơn hàng <em>nếu có</em></span><input name="orderNumber" maxlength="64" placeholder="SUBVID..." /></label>
+                <label><span>Số tiền</span><input name="amount" type="number" min="0.000001" step="0.000001" required /></label>
+                <label><span>Tiền tệ</span><select name="currencyCode"><option value="VND">VND</option><option value="USD">USD</option></select></label>
+                <label><span>Tỷ giá sang VND</span><input name="exchangeRateToVnd" type="number" min="0.000001" step="0.000001" value="1" required /></label>
+                <label><span>Thời điểm phát sinh</span><input name="occurredAtLocal" type="datetime-local" value="@localNow" required /></label>
+                <label class="is-wide"><span>Mô tả/audit</span><textarea name="description" rows="2" maxlength="300" required placeholder="Mô tả rõ nguồn và lý do ghi nhận"></textarea></label>
+            </div>
+            <button type="submit"><svg class="admin-icon"><use href="#admin-icon-check"></use></svg>Ghi vào báo cáo</button>
+        </form>
+    </article>
+</section>
+
+<section class="admin-glass-card admin-finance-table-card">
+    <header><div><span class="admin-section-icon"><svg class="admin-icon"><use href="#admin-icon-clock"></use></svg></span><div><h2>Các khoản điều chỉnh gần đây</h2><p>Bản ghi đã vô hiệu vẫn được giữ để kiểm toán</p></div></div><span class="admin-count-pill">@Model.Report.RecentAdjustments.Count bản ghi</span></header>
+    <div class="admin-table-wrap"><table class="admin-modern-table admin-finance-table"><thead><tr><th>Thời gian</th><th>Loại</th><th>Mô tả</th><th>Đơn hàng</th><th>Quy đổi</th><th>Trạng thái</th><th></th></tr></thead><tbody>
+    @if (Model.Report.RecentAdjustments.Count == 0) { <tr><td colspan="7"><div class="admin-table-empty">Chưa có khoản điều chỉnh trong khoảng này.</div></td></tr> }
+    @foreach (var item in Model.Report.RecentAdjustments) { <tr class="@(item.StatusCode == FinancialAdjustmentStatuses.Void ? "is-void" : null)"><td>@FinancialReportingClock.ToLocalDateTime(item.OccurredAtUtc).ToString("dd/MM/yyyy HH:mm")</td><td><span class="admin-finance-type">@AdjustmentName(item.TypeCode)</span></td><td><strong>@item.Description</strong><small>@item.CreatedByEmail</small></td><td>@(item.OrderNumber ?? "—")</td><td><strong>@Money(item.AmountVnd)</strong><small>@item.Amount.ToString("N2") @item.CurrencyCode</small></td><td><span class="admin-status-pill @(item.StatusCode == FinancialAdjustmentStatuses.Active ? "is-online" : null)">@(item.StatusCode == FinancialAdjustmentStatuses.Active ? "Đang tính" : "Đã vô hiệu")</span></td><td>@if (item.StatusCode == FinancialAdjustmentStatuses.Active) { <form method="post" asp-page-handler="VoidAdjustment"><input asp-for="From" type="hidden" /><input asp-for="To" type="hidden" /><input asp-for="PlanId" type="hidden" /><input name="adjustmentId" type="hidden" value="@item.AdjustmentId" /><button class="admin-finance-row-action" type="submit" data-confirm="Vô hiệu khoản điều chỉnh này? Bản ghi audit sẽ vẫn được giữ.">Vô hiệu</button></form> }</td></tr> }
+    </tbody></table></div>
+</section>
+
+<section class="admin-glass-card admin-finance-rate-card">
+    <header><div><span class="admin-section-icon"><svg class="admin-icon"><use href="#admin-icon-tokens"></use></svg></span><div><h2>Bảng giá vốn</h2><p>Giá mới không thay đổi snapshot chi phí đã chốt</p></div></div><span class="admin-count-pill">@Model.Report.CostRates.Count bảng giá</span></header>
+    <details class="admin-finance-rate-editor" @(Model.Report.CostRates.Count == 0 ? "open" : null)>
+        <summary><svg class="admin-icon"><use href="#admin-icon-plus"></use></svg>Thêm bảng giá mới</summary>
+        <form method="post" asp-page-handler="CreateRate" class="admin-finance-form" data-finance-rate-form>
+            <input asp-for="From" type="hidden" /><input asp-for="To" type="hidden" /><input asp-for="PlanId" type="hidden" />
+            <div class="admin-finance-rate-help"><strong>CLOUD TOKEN</strong> dùng giá trên một triệu input/output/cached token và mỗi request. <strong>USAGE UNIT</strong> dùng đơn giá cố định cho mỗi phút/đơn vị.</div>
+            <div class="admin-finance-form-grid is-rate">
+                <label><span>Loại bảng giá</span><select name="rateTypeCode" data-finance-rate-type><option value="CLOUD_TOKEN">Cloud token/API</option><option value="USAGE_UNIT">Phút/đơn vị xử lý</option></select></label>
+                <label><span>Tên dễ nhận biết</span><input name="displayName" maxlength="120" required placeholder="Groq GPT OSS · 08/2026" /></label>
+                <label><span>Provider</span><input name="providerCode" maxlength="30" required value="GROQ" placeholder="GROQ / OPENAI / DESKTOP_APP" /></label>
+                <label data-cloud-rate-field><span>Model <em>để trống = mặc định</em></span><input name="modelId" maxlength="160" placeholder="openai/gpt-oss-20b" /></label>
+                <label><span>Tác vụ <em>để trống = mọi tác vụ</em></span><input name="operationCode" maxlength="40" placeholder="TRANSLATION / MEDIA_PROCESSING" /></label>
+                <label><span>Đơn vị</span><input name="unitCode" maxlength="30" required value="LLM_TOKEN" placeholder="LLM_TOKEN / MINUTE" /></label>
+                <label data-cloud-rate-field><span>Input / 1 triệu</span><input name="inputCostPerMillion" type="number" min="0" step="0.00000001" value="0" /></label>
+                <label data-cloud-rate-field><span>Output / 1 triệu</span><input name="outputCostPerMillion" type="number" min="0" step="0.00000001" value="0" /></label>
+                <label data-cloud-rate-field><span>Cached input / 1 triệu</span><input name="cachedInputCostPerMillion" type="number" min="0" step="0.00000001" value="0" /></label>
+                <label data-cloud-rate-field><span>Chi phí / request</span><input name="requestUnitCost" type="number" min="0" step="0.00000001" value="0" /></label>
+                <label data-usage-rate-field hidden><span>Chi phí / đơn vị</span><input name="flatUnitCost" type="number" min="0" step="0.00000001" value="0" /></label>
+                <label><span>Tiền tệ</span><select name="currencyCode"><option value="USD">USD</option><option value="VND">VND</option></select></label>
+                <label><span>Tỷ giá sang VND</span><input name="exchangeRateToVnd" type="number" min="0.000001" step="0.000001" value="1" required /></label>
+                <label><span>Hiệu lực từ</span><input name="effectiveFromLocal" type="datetime-local" value="@localNow" required /></label>
+            </div>
+            <button type="submit"><svg class="admin-icon"><use href="#admin-icon-check"></use></svg>Lưu bảng giá</button>
+        </form>
+    </details>
+    <div class="admin-table-wrap"><table class="admin-modern-table admin-finance-table"><thead><tr><th>Bảng giá</th><th>Phạm vi</th><th>Đơn giá</th><th>Quy đổi</th><th>Hiệu lực</th><th></th></tr></thead><tbody>
+    @if (Model.Report.CostRates.Count == 0) { <tr><td colspan="6"><div class="admin-table-empty">Chưa có bảng giá. Usage sẽ được đánh dấu chưa định giá.</div></td></tr> }
+    @foreach (var rate in Model.Report.CostRates) { <tr class="@(!rate.IsActive ? "is-void" : null)"><td><strong>@rate.DisplayName</strong><small>@(rate.RateTypeCode == FinancialCostRateTypes.CloudToken ? "Cloud token/API" : "Phút/đơn vị")</small></td><td><span class="admin-provider-pill">@rate.ProviderCode</span><small>@(rate.ModelId ?? "Mọi model") · @(rate.OperationCode ?? "Mọi tác vụ") · @rate.UnitCode</small></td><td>@if (rate.RateTypeCode == FinancialCostRateTypes.CloudToken) { <span>In @rate.InputCostPerMillion.ToString("N4") · Out @rate.OutputCostPerMillion.ToString("N4") · Cache @rate.CachedInputCostPerMillion.ToString("N4") / 1M</span><small>Request @rate.RequestUnitCost.ToString("N6")</small> } else { <strong>@rate.FlatUnitCost.ToString("N6") / đơn vị</strong> }</td><td><strong>@rate.CurrencyCode</strong><small>× @rate.ExchangeRateToVnd.ToString("N4") VND</small></td><td><strong>@FinancialReportingClock.ToLocalDateTime(rate.EffectiveFromUtc).ToString("dd/MM/yyyy HH:mm")</strong><small>@(rate.EffectiveToUtc.HasValue ? "Đến " + FinancialReportingClock.ToLocalDateTime(rate.EffectiveToUtc.Value).ToString("dd/MM/yyyy HH:mm") : "Đang áp dụng")</small></td><td>@if (rate.IsActive) { <form method="post" asp-page-handler="DeactivateRate"><input asp-for="From" type="hidden" /><input asp-for="To" type="hidden" /><input asp-for="PlanId" type="hidden" /><input name="costRateId" type="hidden" value="@rate.CostRateId" /><button class="admin-finance-row-action" type="submit" data-confirm="Dừng bảng giá này từ thời điểm hiện tại?">Dừng</button></form> }</td></tr> }
+    </tbody></table></div>
+</section>
+
+@section Scripts {
+<script>
+(() => {
+    const form = document.querySelector('[data-finance-rate-form]');
+    const type = form?.querySelector('[data-finance-rate-type]');
+    const syncRateFields = () => {
+        const cloud = type?.value === 'CLOUD_TOKEN';
+        form?.querySelectorAll('[data-cloud-rate-field]').forEach(field => field.hidden = !cloud);
+        form?.querySelectorAll('[data-usage-rate-field]').forEach(field => field.hidden = cloud);
+    };
+    type?.addEventListener('change', syncRateFields);
+    syncRateFields();
+})();
+</script>
+}

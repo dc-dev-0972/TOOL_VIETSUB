@@ -16,7 +16,9 @@ public sealed class FFmpegService(
         string videoPath,
         string audioPath,
         string outputPath,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeSpan? duration = null,
+        IProgress<double>? progress = null)
     {
         EnsureInputFile(videoPath, "video");
         EnsureInputFile(audioPath, "audio");
@@ -51,8 +53,27 @@ public sealed class FFmpegService(
         logger.LogInformation("FFmpeg merge started with {Source}", provisioned.Source);
         try
         {
+            var outputProgress = new InlineProgress<string>(line =>
+            {
+                if (progress is null || duration is not { TotalSeconds: > 0 })
+                {
+                    return;
+                }
+
+                const string outputTimePrefix = "out_time_us=";
+                if (line.StartsWith(outputTimePrefix, StringComparison.Ordinal) &&
+                    long.TryParse(line[outputTimePrefix.Length..], out var microseconds))
+                {
+                    var fraction = microseconds / (duration.Value.TotalSeconds * 1_000_000d);
+                    progress.Report(Math.Clamp(fraction, 0, 1));
+                }
+                else if (string.Equals(line, "progress=end", StringComparison.Ordinal))
+                {
+                    progress.Report(1);
+                }
+            });
             var result = await processRunner
-                .RunAsync(provisioned.ExecutablePath, arguments, timeoutSource.Token)
+                .RunAsync(provisioned.ExecutablePath, arguments, timeoutSource.Token, outputProgress)
                 .ConfigureAwait(false);
             if (result.ExitCode != 0 || !File.Exists(outputPath) || new FileInfo(outputPath).Length == 0)
             {
@@ -65,6 +86,7 @@ public sealed class FFmpegService(
             }
 
             logger.LogInformation("FFmpeg merge completed");
+            progress?.Report(1);
             return outputPath;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -116,4 +138,9 @@ public sealed class FFmpegService(
     private static string LastNonEmptyLine(string value) => value
         .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
         .LastOrDefault() ?? string.Empty;
+
+    private sealed class InlineProgress<T>(Action<T> action) : IProgress<T>
+    {
+        public void Report(T value) => action(value);
+    }
 }

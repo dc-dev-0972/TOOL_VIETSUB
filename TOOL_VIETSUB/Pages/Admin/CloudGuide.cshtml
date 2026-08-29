@@ -1,0 +1,191 @@
+@page
+@model TOOL_VIETSUB.Pages.Admin.CloudGuideModel
+@{
+    Layout = "_AdminLayout";
+    ViewData["Title"] = "Cách tính Token & API";
+}
+
+<div class="admin-token-guide">
+    <section class="admin-light-heading admin-token-guide-heading">
+        <div>
+            <span>HƯỚNG DẪN VẬN HÀNH CLOUD</span>
+            <h1>Token và API được tính như thế nào?</h1>
+            <p>Tài liệu nhanh dành cho Admin: từ quyền của gói, lựa chọn API key đến giữ và chốt token thực tế.</p>
+        </div>
+        <div class="admin-token-guide-actions">
+            <a asp-page="/Admin/Plans"><svg class="admin-icon"><use href="#admin-icon-plans"></use></svg>Cấu hình gói</a>
+            <a asp-page="/Admin/Cloud"><svg class="admin-icon"><use href="#admin-icon-cloud"></use></svg>Vận hành Cloud</a>
+        </div>
+    </section>
+
+    <section class="admin-guide-principle" aria-labelledby="guide-principle-title">
+        <div>
+            <span class="admin-guide-eyebrow"><i></i> NGUYÊN TẮC CỐT LÕI</span>
+            <h2 id="guide-principle-title">Hệ thống trừ theo token, không trừ theo số lần gọi API.</h2>
+            <p>Mỗi request và retry vẫn được ghi vào ledger để Admin theo dõi, nhưng không tham gia trực tiếp vào phép tính quota.</p>
+        </div>
+        <div class="admin-guide-main-equation">
+            <small>TOKEN THỰC TẾ</small>
+            <strong><span>Input</span><b>+</b><span>Output</span></strong>
+            <em>Cached input vẫn nằm trong Input</em>
+        </div>
+        <span class="admin-guide-scope"><svg class="admin-icon"><use href="#admin-icon-info"></use></svg>Hiện tại áp dụng cho dịch Cloud <strong>TRANSLATION</strong>.</span>
+    </section>
+
+    <nav class="admin-guide-index" aria-label="Đi đến nội dung hướng dẫn">
+        <a href="#guide-flow"><span>01</span><strong>Luồng hoạt động</strong><small>Gói → key → token</small></a>
+        <a href="#guide-token"><span>02</span><strong>Công thức token</strong><small>Limit, held, used</small></a>
+        <a href="#guide-keys"><span>03</span><strong>Cách chọn API key</strong><small>Shared và dedicated</small></a>
+        <a href="#guide-admin"><span>04</span><strong>Admin cần làm gì?</strong><small>Checklist cấu hình</small></a>
+    </nav>
+
+    <section id="guide-flow" class="admin-guide-section">
+        <header class="admin-guide-section-heading">
+            <span>01</span>
+            <div><small>LUỒNG HOẠT ĐỘNG</small><h2>Một lượt dịch Cloud đi qua 5 bước</h2><p>Server kiểm tra và giữ hạn mức trước khi desktop nhận API key.</p></div>
+        </header>
+        <div class="admin-guide-flow">
+            <article>
+                <span>1</span><svg class="admin-icon"><use href="#admin-icon-users"></use></svg>
+                <small>QUYỀN USER</small><h3>Xác định gói</h3>
+                <p>Lấy subscription ACTIVE còn hạn; nếu không có thì dùng FREE.</p>
+            </article>
+            <article>
+                <span>2</span><svg class="admin-icon"><use href="#admin-icon-plans"></use></svg>
+                <small>POLICY</small><h3>Kiểm tra quyền</h3>
+                <p>Phải có <code>subtitle.translate</code>, provider và model được phép.</p>
+            </article>
+            <article>
+                <span>3</span><svg class="admin-icon"><use href="#admin-icon-key"></use></svg>
+                <small>CREDENTIAL</small><h3>Chọn API key</h3>
+                <p>Ưu tiên key riêng; nếu policy cho phép mới dùng key pool chung.</p>
+            </article>
+            <article>
+                <span>4</span><svg class="admin-icon"><use href="#admin-icon-clock"></use></svg>
+                <small>RESERVATION</small><h3>Giữ token</h3>
+                <p>Token ước tính chuyển sang HELD trong @Model.ReservationLifetimeMinutes phút.</p>
+            </article>
+            <article>
+                <span>5</span><svg class="admin-icon"><use href="#admin-icon-check"></use></svg>
+                <small>SETTLEMENT</small><h3>Chốt kết quả</h3>
+                <p>Thành công ghi token thực tế; thất bại chưa dùng token thì hoàn giữ chỗ.</p>
+            </article>
+        </div>
+        <div class="admin-guide-responsibility">
+            <div><strong>Desktop</strong><span>Ước tính token, gọi provider trực tiếp và báo usage.</span></div>
+            <div><strong>Server</strong><span>Kiểm tra gói, giữ quota, cấp key và ghi ledger.</span></div>
+            <div><strong>Provider</strong><span>Trả input/output token thực tế của request.</span></div>
+        </div>
+    </section>
+
+    <section id="guide-token" class="admin-guide-section">
+        <header class="admin-guide-section-heading">
+            <span>02</span>
+            <div><small>CÔNG THỨC TOKEN</small><h2>Một ví token chung theo tháng cho mỗi user</h2><p>Chu kỳ bắt đầu lúc 00:00 UTC ngày đầu tháng và kết thúc đầu tháng tiếp theo.</p></div>
+        </header>
+        <div class="admin-guide-formulas">
+            <article>
+                <small>HẠN MỨC HIỆU LỰC</small>
+                <strong>Quota riêng của user</strong><b>nếu không có thì</b><strong>Quota theo gói</strong>
+                <p>Quota riêng do Admin cấp luôn ghi đè hạn mức của gói, kể cả khi giá trị bằng 0.</p>
+            </article>
+            <article>
+                <small>TOKEN GIỮ TRƯỚC</small>
+                <strong>(Input ước tính + Output ước tính) × 3</strong>
+                <p>Nhân ba để dự phòng tối đa ba lần thử khi provider lỗi tạm thời.</p>
+            </article>
+            <article>
+                <small>SỐ DƯ KHẢ DỤNG</small>
+                <strong>Limit − Used − Held</strong>
+                <p>Không cho tạo reservation mới nếu token cần giữ lớn hơn số còn lại.</p>
+            </article>
+        </div>
+
+        <div class="admin-guide-example">
+            <header><span>VÍ DỤ THỰC TẾ</span><h3>User có hạn mức 100.000 token</h3></header>
+            <div class="admin-guide-example-grid">
+                <article><small>ĐÃ DÙNG</small><strong>25.000</strong><span>token đã COMMITTED</span></article>
+                <i>+</i>
+                <article><small>ĐANG GIỮ CŨ</small><strong>3.000</strong><span>reservation khác</span></article>
+                <i>+</i>
+                <article class="is-held"><small>REQUEST MỚI</small><strong>4.800</strong><span>token vừa HELD</span></article>
+                <i>=</i>
+                <article class="is-remaining"><small>CÒN LẠI</small><strong>67.200</strong><span>token khả dụng</span></article>
+            </div>
+            <div class="admin-guide-example-result">
+                <span><svg class="admin-icon"><use href="#admin-icon-check"></use></svg></span>
+                <p>Nếu provider báo thực tế <strong>900 input + 300 output = 1.200 token</strong>, hệ thống bỏ mức giữ 4.800 và chỉ chốt 1.200. Số dư mới là <strong>70.800 token</strong>.</p>
+            </div>
+        </div>
+
+        <div class="admin-guide-states" aria-label="Trạng thái token">
+            <article class="is-held"><strong>HELD</strong><p>Token đang được giữ tạm thời, chưa tính là usage thực tế.</p></article>
+            <article class="is-committed"><strong>COMMITTED</strong><p>Provider đã dùng token; ledger được ghi đúng một lần.</p></article>
+            <article class="is-released"><strong>RELEASED</strong><p>Request không dùng token; toàn bộ phần giữ chỗ được hoàn lại.</p></article>
+            <article class="is-expired"><strong>EXPIRED / UNKNOWN</strong><p>Đã quá hạn hoặc chưa rõ kết quả; app sẽ đối soát lại khi có thể.</p></article>
+        </div>
+    </section>
+
+    <section id="guide-keys" class="admin-guide-section">
+        <header class="admin-guide-section-heading">
+            <span>03</span>
+            <div><small>API KEY ALLOCATION</small><h2>Key nào sẽ được cấp cho user?</h2><p>Chỉ key ACTIVE và đã được phân bổ đúng cách mới có thể rời kho key.</p></div>
+        </header>
+        <div class="admin-guide-key-modes">
+            <article class="is-unassigned">
+                <span><svg class="admin-icon"><use href="#admin-icon-key"></use></svg></span>
+                <small>KHO DỰ TRỮ</small><h3>UNASSIGNED</h3><strong>Không bao giờ được cấp</strong>
+                <p>Key đang chờ Admin gắn vào pool hoặc cấp riêng cho một user.</p>
+            </article>
+            <article class="is-shared">
+                <span><svg class="admin-icon"><use href="#admin-icon-users"></use></svg></span>
+                <small>DÙNG CHUNG THEO GÓI</small><h3>SHARED</h3><strong>Phải thuộc pool của gói</strong>
+                <p>Pool và provider phải ACTIVE; gói hiện tại phải được liên kết với pool.</p>
+            </article>
+            <article class="is-dedicated">
+                <span><svg class="admin-icon"><use href="#admin-icon-check"></use></svg></span>
+                <small>DÀNH RIÊNG</small><h3>DEDICATED</h3><strong>Luôn được ưu tiên trước</strong>
+                <p>Chỉ đúng user được gắn key mới có thể nhận credential này.</p>
+            </article>
+        </div>
+        <div class="admin-guide-key-order">
+            <strong>Thứ tự lựa chọn</strong>
+            <ol><li><span>1</span>Key riêng của user</li><li><span>2</span>Priority nhỏ hơn</li><li><span>3</span>Key lâu chưa cấp nhất</li><li><span>4</span>Pool chung nếu policy cho phép</li></ol>
+        </div>
+        <div class="admin-guide-security-note">
+            <svg class="admin-icon"><use href="#admin-icon-alert"></use></svg>
+            <div><strong>API key được giải mã và gửi cho desktop qua HTTPS.</strong><p>Desktop giữ key trong bộ nhớ để gọi thẳng provider; prompt và kết quả dịch không đi qua Server. Đây là mô hình local-first, nhưng không thể xem key là bí mật tuyệt đối trước một user có kỹ thuật phân tích ứng dụng.</p></div>
+        </div>
+    </section>
+
+    <section id="guide-admin" class="admin-guide-section">
+        <header class="admin-guide-section-heading">
+            <span>04</span>
+            <div><small>CHECKLIST ADMIN</small><h2>Bốn nơi cần kiểm tra khi user không gọi được Cloud</h2><p>Đi theo đúng thứ tự để tìm nguyên nhân nhanh hơn.</p></div>
+        </header>
+        <div class="admin-guide-checklist">
+            <a asp-page="/Admin/Plans">
+                <span>1</span><div><small>CẤU HÌNH GÓI</small><strong>Feature, provider và model</strong><p>Bật subtitle.translate, đặt token/tháng và danh sách model cho phép.</p></div><svg class="admin-icon"><use href="#admin-icon-arrow-right"></use></svg>
+            </a>
+            <a asp-page="/Admin/CloudKeys">
+                <span>2</span><div><small>KHO API KEY</small><strong>Trạng thái và phân bổ key</strong><p>Đảm bảo key ACTIVE, đúng provider và đã SHARED hoặc DEDICATED.</p></div><svg class="admin-icon"><use href="#admin-icon-arrow-right"></use></svg>
+            </a>
+            <a asp-page="/Admin/Cloud" asp-fragment="cloud-user-quota">
+                <span>3</span><div><small>QUOTA USER</small><strong>Kiểm tra mức ghi đè</strong><p>Quota riêng có thể ghi đè hạn mức gói; giá trị 0 sẽ khóa Cloud của user.</p></div><svg class="admin-icon"><use href="#admin-icon-arrow-right"></use></svg>
+            </a>
+            <a asp-page="/Admin/Cloud" asp-fragment="usage-ledger">
+                <span>4</span><div><small>USAGE LEDGER</small><strong>Đã dùng, đang giữ và retry</strong><p>Kiểm tra provider, model, input/output token và số lần gọi API.</p></div><svg class="admin-icon"><use href="#admin-icon-arrow-right"></use></svg>
+            </a>
+        </div>
+
+        <aside class="admin-guide-current-notes">
+            <header><svg class="admin-icon"><use href="#admin-icon-info"></use></svg><div><small>PHIÊN BẢN HIỆN TẠI</small><h3>Những điều Admin cần nhớ</h3></div></header>
+            <ul>
+                <li><span>01</span><p><strong>Token/tháng đang là ví chung.</strong> Dù cấu hình nằm theo từng provider, hệ thống lấy mức lớn nhất của các policy đang bật làm hạn mức user.</p></li>
+                <li><span>02</span><p><strong>Cached input chưa được giảm trừ.</strong> Cached token vẫn nằm trong input và được tính đầy đủ vào quota.</p></li>
+                <li><span>03</span><p><strong>API request chỉ để thống kê.</strong> Quota không trừ thêm theo request hoặc retry; chỉ trừ input + output.</p></li>
+                <li><span>04</span><p><strong>Token thực tế có thể lớn hơn token giữ trước.</strong> Luồng commit hiện chưa chặn trường hợp usage vượt reservation ban đầu.</p></li>
+            </ul>
+        </aside>
+    </section>
+</div>

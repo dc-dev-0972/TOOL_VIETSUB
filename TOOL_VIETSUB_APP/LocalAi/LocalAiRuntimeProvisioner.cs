@@ -24,7 +24,7 @@ public sealed class LocalAiRuntimeProvisioner : IDisposable
     public LocalAiRuntimeProvisioner(AppPaths paths)
     {
         _paths = paths;
-        _httpClient.DefaultRequestHeaders.UserAgent.TryParseAdd("TOOL-VIETSUB-APP/1.0");
+        _httpClient.DefaultRequestHeaders.UserAgent.TryParseAdd("TOOL-VIETSUB-App/1.0");
     }
 
     public string PythonPath => Path.Combine(

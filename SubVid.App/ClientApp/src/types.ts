@@ -26,14 +26,44 @@ export type LocalJobStatus =
 
 export type LocalJobInfo = {
   jobId: string
+  projectId?: string
   jobType: string
   status: LocalJobStatus
   progressPercent: number
   currentStep: string | null
+  progressMessage?: string | null
   errorCode: string | null
   errorMessage: string | null
   translationMetrics?: TranslationJobMetrics | null
   voiceMetrics?: VoiceSynthesisJobMetrics | null
+  recognitionMetrics?: RecognitionJobMetrics | null
+}
+
+export type BackgroundMusicInfo = {
+  mediaId: string
+  fileName: string
+  sizeBytes: number
+  durationSeconds: number
+  audioCodec: string | null
+  playbackUrl: string
+}
+
+export type RecognitionJobMetrics = {
+  engine: string
+  mediaDurationSeconds: number
+  elapsedSeconds: number
+  realtimeFactor: number
+  reusedFrames: number
+  processedFrames: number
+  recognizedFrames: number
+  effectiveSampleIntervalMilliseconds: number
+  processingProfile?: string
+  frameExtractionSeconds?: number
+  changeDetectionSeconds?: number
+  ocrInferenceSeconds?: number
+  averageOcrMilliseconds?: number
+  directRecognitionFrames?: number
+  fullDetectionFrames?: number
 }
 
 export type TranslationJobMetrics = {
@@ -86,6 +116,7 @@ export type ProjectInfo = {
   video: VideoInfo | null
   voicePlaybackUrl: string | null
   voicePlaybackStale: boolean
+  backgroundMusic: BackgroundMusicInfo | null
   activeSubtitleTrackId: string | null
   subtitleTracks: SubtitleTrackInfo[]
   subtitles: SubtitleSegment[]
@@ -119,6 +150,8 @@ export type AiStorageInfo = {
 export type ProjectSettingsInfo = {
   speechModel: string
   ocrLanguageCode: 'auto' | 'en' | 'zh' | string
+  ocrRegion: OcrRegion
+  ocrProcessingProfile?: 'FAST' | 'BALANCED' | 'ACCURATE' | string
   translationModelId: string
   translation: TranslationSettingsInfo
   voice: VoiceSettingsInfo
@@ -126,6 +159,14 @@ export type ProjectSettingsInfo = {
   originalAudioVolumePercent: number
   vietnameseVoiceEnabled: boolean
   vietnameseVoiceVolumePercent: number
+  backgroundMusicEnabled: boolean
+  backgroundMusicVolumePercent: number
+  backgroundMusicLoopEnabled: boolean
+  backgroundMusicStartSeconds: number
+  backgroundMusicTrimStartSeconds: number
+  backgroundMusicFadeInSeconds: number
+  backgroundMusicFadeOutSeconds: number
+  backgroundMusicDuckingEnabled: boolean
   vietnameseSubtitlesEnabled: boolean
   flipHorizontal: boolean
   flipVertical: boolean
@@ -167,6 +208,21 @@ export type VoiceInfo = {
   isCloud: boolean
   requiresInstall: boolean
   installState: 'ONLINE' | 'READY' | 'MISSING' | 'REPAIR_REQUIRED' | string
+}
+
+export type OcrRegion = {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export type OcrPreviewResult = {
+  lines: Array<{
+    text: string
+    confidence: number
+  }>
+  averageConfidence: number
 }
 
 export type TranslationSettingsInfo = {

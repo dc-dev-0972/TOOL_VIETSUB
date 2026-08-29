@@ -89,6 +89,54 @@ public sealed record EntitlementsResponse(
     IReadOnlyList<string> Features,
     DateTime EvaluatedAtUtc);
 
+public sealed record PlanCatalogItemResponse(
+    string Code,
+    string DisplayName,
+    string? Description,
+    decimal PriceAmount,
+    string CurrencyCode,
+    int BillingPeriodDays,
+    decimal? MonthlyQuotaMinutes,
+    decimal? MaxVideoMinutes,
+    IReadOnlyList<string> Features,
+    IReadOnlyList<PlanCloudOptionResponse> CloudOptions);
+
+public sealed record PlanCloudOptionResponse(
+    string ProviderCode,
+    string AllocationMode,
+    long MonthlyTokenLimit,
+    IReadOnlyList<string> AllowedModels,
+    bool AllowSharedFallback);
+
+public sealed record CreatePurchaseCheckoutApiRequest(
+    string PlanCode,
+    string IdempotencyKey,
+    decimal ExpectedPriceAmount);
+
+public sealed record PurchaseCheckoutResponse(
+    Guid OrderId,
+    string OrderNumber,
+    string OrderStatus,
+    string PaymentStatus,
+    string PlanCode,
+    string PlanName,
+    string TransactionCode,
+    string BankName,
+    string BankShortName,
+    string AccountNumber,
+    string AccountName,
+    string TransferContent,
+    string QrImageUrl,
+    decimal Amount,
+    string Currency,
+    DateTimeOffset CreatedAtUtc,
+    DateTimeOffset ExpiresAtUtc,
+    DateTimeOffset? PaidAtUtc,
+    bool IsPaid,
+    bool IsExpired,
+    string Message,
+    bool ReusedExistingOrder);
+
 public sealed record UsageHistoryItem(
     Guid EventId,
     string OperationCode,
@@ -149,6 +197,60 @@ public sealed record QuotaReservationApiResponse(
     DateTime ExpiresAtUtc,
     decimal? RemainingMinutes,
     bool Duplicate);
+
+public sealed record AuthorizeCloudAccessApiRequest(
+    Guid RequestId,
+    Guid? ProjectId,
+    Guid? LocalJobId,
+    string OperationCode,
+    string ProviderCode,
+    string ModelId,
+    long EstimatedInputTokens,
+    long EstimatedOutputTokens);
+
+public sealed record CommitCloudUsageApiRequest(
+    long InputTokens,
+    long OutputTokens,
+    long CachedInputTokens,
+    int ApiRequests,
+    int RetryRequests,
+    string? ProviderRequestId);
+
+public sealed record CloudAuthorizationApiResponse(
+    Guid ReservationId,
+    string Status,
+    string ProviderCode,
+    string ModelId,
+    string UnitCode,
+    long ReservedUnits,
+    DateTime ExpiresAtUtc,
+    long MonthlyLimit,
+    long UsedUnits,
+    long HeldUnits,
+    long RemainingUnits,
+    bool Duplicate,
+    string ApiKey);
+
+public sealed record CloudReservationApiResponse(
+    Guid ReservationId,
+    string Status,
+    string ProviderCode,
+    string ModelId,
+    string UnitCode,
+    long ReservedUnits,
+    long? CommittedUnits,
+    DateTime ExpiresAtUtc,
+    long RemainingUnits,
+    bool Duplicate);
+
+public sealed record CloudQuotaBalanceApiResponse(
+    string UnitCode,
+    long MonthlyLimit,
+    long UsedUnits,
+    long HeldUnits,
+    long RemainingUnits,
+    DateTime PeriodStartsAtUtc,
+    DateTime PeriodEndsAtUtc);
 
 public sealed record LogoutResponse(bool Revoked);
 

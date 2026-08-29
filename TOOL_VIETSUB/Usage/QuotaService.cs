@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using TOOL_VIETSUB.Auth;
 using TOOL_VIETSUB.Contracts;
 using TOOL_VIETSUB.Data;
+using TOOL_VIETSUB.Finance;
 using TOOL_VIETSUB.Models;
 
 namespace TOOL_VIETSUB.Usage;
@@ -183,7 +184,7 @@ public sealed class QuotaService(
                 && item.ExternalRequestId == externalRequestId,
             cancellationToken))
         {
-            database.UsageRecords.Add(new UsageRecord
+            var usage = new UsageRecord
             {
                 UsageRecordId = Guid.NewGuid(),
                 UserId = userId,
@@ -196,7 +197,9 @@ public sealed class QuotaService(
                 ExternalRequestId = externalRequestId,
                 OccurredAtUtc = nowUtc,
                 CreatedAtUtc = nowUtc,
-            });
+            };
+            await new FinancialCostService(database).ApplyUsageCostAsync(usage, cancellationToken);
+            database.UsageRecords.Add(usage);
         }
 
         await database.SaveChangesAsync(cancellationToken);

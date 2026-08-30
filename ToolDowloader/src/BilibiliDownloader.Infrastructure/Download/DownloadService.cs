@@ -60,6 +60,7 @@ public sealed class DownloadService(
         Task<BilibiliStreamDto>? refreshedStreamTask = null;
         var refreshGate = new object();
         var lastLoggedProgressBucket = -1;
+        var preservePartialFiles = false;
 
         try
         {
@@ -141,6 +142,7 @@ public sealed class DownloadService(
         }
         catch (OperationCanceledException)
         {
+            preservePartialFiles = request.PreservePartialOnCancellation;
             logger.LogInformation("Download cancelled for job {JobId}", request.JobId);
             throw;
         }
@@ -150,7 +152,7 @@ public sealed class DownloadService(
         }
         finally
         {
-            if (settings.DeleteTemporaryFiles)
+            if (settings.DeleteTemporaryFiles && !preservePartialFiles)
             {
                 try
                 {

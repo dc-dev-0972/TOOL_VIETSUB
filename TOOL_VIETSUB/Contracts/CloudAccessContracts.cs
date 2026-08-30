@@ -32,8 +32,7 @@ public sealed record CloudAuthorizationResponse(
     long UsedUnits,
     long HeldUnits,
     long RemainingUnits,
-    bool Duplicate,
-    string ApiKey);
+    bool Duplicate);
 
 public sealed record CloudReservationResponse(
     Guid ReservationId,

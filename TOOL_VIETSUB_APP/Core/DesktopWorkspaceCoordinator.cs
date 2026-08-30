@@ -30,7 +30,6 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
     private readonly IDesktopCloudAccessGateway _cloudAccess;
     private readonly CloudUsageSettlementReconciler _cloudSettlementReconciler;
     private readonly ProtectedVoiceCredentialStore _voiceCredentials;
-    private readonly HttpClient _translationHttpClient;
     private readonly HttpClient _voiceHttpClient;
     private ProjectSession? _session;
     private CancellationTokenSource? _importCancellation;
@@ -54,8 +53,6 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
         _cloudAccess = new DesktopCloudAccessGateway(auth);
         _cloudSettlementReconciler = new CloudUsageSettlementReconciler(_cloudAccess, _projects);
         _voiceCredentials = new ProtectedVoiceCredentialStore(_paths);
-        _translationHttpClient = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
-        _translationHttpClient.DefaultRequestHeaders.UserAgent.TryParseAdd("TOOL-VIETSUB-App/1.0");
         _voiceHttpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         _voiceHttpClient.DefaultRequestHeaders.UserAgent.TryParseAdd("TOOL-VIETSUB-App/1.0");
         _jobs.JobChanged += (_, job) => JobChanged?.Invoke(this, job);
@@ -235,8 +232,6 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
         string characterInstructions,
         string styleInstructions,
         string glossaryText,
-        string? apiKey,
-        bool clearApiKey,
         CancellationToken cancellationToken)
     {
         var manifest = RequireProject();
@@ -1852,7 +1847,6 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
 
         ITranslationProvider cloud = new ServerManagedTranslationProvider(
             _cloudAccess,
-            _translationHttpClient,
             _projects,
             RequireProject(),
             normalizedProvider,
@@ -2347,7 +2341,6 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
                     TranslationQualityModes.Normalize(manifest.Settings.TranslationQualityMode),
                     manifest.Settings.TranslationReviewEnabled,
                     manifest.Settings.TranslationFallbackToLocal,
-                    TranslationProviders.IsCloud(providerId),
                     translationContext.Summary,
                     translationContext.CharacterInstructions,
                     translationContext.StyleInstructions,
@@ -2497,7 +2490,6 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
         _runtimeProvisioner.Dispose();
         _vieNeuRuntimeProvisioner.Dispose();
         _aiStorage.Dispose();
-        _translationHttpClient.Dispose();
         _voiceHttpClient.Dispose();
     }
 

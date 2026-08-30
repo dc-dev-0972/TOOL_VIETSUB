@@ -219,43 +219,42 @@ public sealed class DesktopApiClient : IDisposable
             authenticated: true,
             cancellationToken);
 
-    public Task<CloudAuthorizationApiResponse> AuthorizeCloudAccessAsync(
-        AuthorizeCloudAccessApiRequest request,
+    public Task<CloudTranslationJobApiResponse> CreateCloudTranslationAsync(
+        CloudTranslationCreateApiRequest request,
         CancellationToken cancellationToken) =>
-        SendAsync<CloudAuthorizationApiResponse>(
+        SendAsync<CloudTranslationJobApiResponse>(
             HttpMethod.Post,
-            "api/v1/cloud/authorize",
+            "api/v1/cloud/translations",
             request,
             authenticated: true,
             cancellationToken);
 
-    public Task<CloudReservationApiResponse> CommitCloudUsageAsync(
-        Guid reservationId,
-        CommitCloudUsageApiRequest request,
+    public Task<CloudTranslationJobApiResponse> GetCloudTranslationAsync(
+        Guid translationJobId,
         CancellationToken cancellationToken) =>
-        SendAsync<CloudReservationApiResponse>(
-            HttpMethod.Post,
-            $"api/v1/cloud/reservations/{reservationId:D}/commit",
-            request,
-            authenticated: true,
-            cancellationToken);
-
-    public Task<CloudReservationApiResponse> ReleaseCloudUsageAsync(
-        Guid reservationId,
-        CancellationToken cancellationToken) =>
-        SendAsync<CloudReservationApiResponse>(
-            HttpMethod.Post,
-            $"api/v1/cloud/reservations/{reservationId:D}/release",
+        SendAsync<CloudTranslationJobApiResponse>(
+            HttpMethod.Get,
+            $"api/v1/cloud/translations/{translationJobId:D}",
             body: null,
             authenticated: true,
             cancellationToken);
 
-    public Task<CloudReservationApiResponse> GetCloudReservationAsync(
-        Guid reservationId,
+    public Task<CloudTranslationJobApiResponse> GetCloudTranslationByRequestAsync(
+        Guid requestId,
         CancellationToken cancellationToken) =>
-        SendAsync<CloudReservationApiResponse>(
+        SendAsync<CloudTranslationJobApiResponse>(
             HttpMethod.Get,
-            $"api/v1/cloud/reservations/{reservationId:D}",
+            $"api/v1/cloud/translations/by-request/{requestId:D}",
+            body: null,
+            authenticated: true,
+            cancellationToken);
+
+    public Task<CloudTranslationJobApiResponse> CancelCloudTranslationAsync(
+        Guid translationJobId,
+        CancellationToken cancellationToken) =>
+        SendAsync<CloudTranslationJobApiResponse>(
+            HttpMethod.Post,
+            $"api/v1/cloud/translations/{translationJobId:D}/cancel",
             body: null,
             authenticated: true,
             cancellationToken);

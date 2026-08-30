@@ -12,25 +12,16 @@ namespace TOOL_VIETSUB.Controllers;
 public sealed class CloudAccessController(CloudAccessService cloudAccess) : ControllerBase
 {
     [HttpPost("authorize")]
-    public async Task<ActionResult<ApiEnvelope<CloudAuthorizationResponse>>> Authorize(
-        [FromBody] AuthorizeCloudAccessRequest request,
-        CancellationToken cancellationToken)
+    public ActionResult<ApiEnvelope<object>> Authorize()
     {
         Response.Headers.CacheControl = "no-store, no-cache, max-age=0";
         Response.Headers.Pragma = "no-cache";
-        if (!User.TryGetUserId(out var userId))
-        {
-            return Unauthorized(ApiEnvelope<CloudAuthorizationResponse>.Fail(
-                "AUTH_TOKEN_INVALID",
-                "Phiên đăng nhập không hợp lệ.",
+        return StatusCode(
+            StatusCodes.Status410Gone,
+            ApiEnvelope<object>.Fail(
+                "CLOUD_DIRECT_ACCESS_REMOVED",
+                "Phiên bản này yêu cầu dịch Cloud thông qua Server Proxy.",
                 HttpContext.TraceIdentifier));
-        }
-
-        var result = await cloudAccess.AuthorizeAsync(userId, request, cancellationToken);
-        return result.Succeeded
-            ? Ok(ApiEnvelope<CloudAuthorizationResponse>.Ok(result.Value!, HttpContext.TraceIdentifier))
-            : BadRequest(ApiEnvelope<CloudAuthorizationResponse>.Fail(
-                result.ErrorCode!, result.ErrorMessage!, HttpContext.TraceIdentifier));
     }
 
     [HttpPost("reservations/{reservationId:guid}/commit")]

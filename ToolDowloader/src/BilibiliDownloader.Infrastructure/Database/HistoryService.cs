@@ -10,7 +10,33 @@ public sealed class HistoryService(IDbContextFactory<AppDbContext> contextFactor
     public async Task AddAsync(DownloadHistory history, CancellationToken cancellationToken = default)
     {
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        context.DownloadHistories.Add(history);
+        var existing = await context.DownloadHistories
+            .SingleOrDefaultAsync(item => item.Id == history.Id, cancellationToken)
+            .ConfigureAwait(false);
+        if (existing is null)
+        {
+            context.DownloadHistories.Add(history);
+        }
+        else if (existing.Status is DownloadStatus.Interrupted or DownloadStatus.Cancelled)
+        {
+            existing.VideoId = history.VideoId;
+            existing.SourceUrl = history.SourceUrl;
+            existing.Title = history.Title;
+            existing.Quality = history.Quality;
+            existing.Format = history.Format;
+            existing.FilePath = null;
+            existing.FileSize = null;
+            existing.Status = DownloadStatus.Queued;
+            existing.ErrorCode = null;
+            existing.ErrorMessage = null;
+            existing.StartedAtUtc = null;
+            existing.CompletedAtUtc = null;
+        }
+        else
+        {
+            throw new InvalidOperationException("Download history id already exists.");
+        }
+
         await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -79,7 +105,8 @@ public sealed class HistoryService(IDbContextFactory<AppDbContext> contextFactor
     {
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var running = await context.DownloadHistories
-            .Where(item => item.Status == DownloadStatus.Resolving ||
+            .Where(item => item.Status == DownloadStatus.Queued ||
+                           item.Status == DownloadStatus.Resolving ||
                            item.Status == DownloadStatus.Downloading ||
                            item.Status == DownloadStatus.Merging)
             .ToListAsync(cancellationToken)

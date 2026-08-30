@@ -11,14 +11,13 @@ public interface ILocalJobAwareTranslationProvider
 
 public sealed class ServerManagedTranslationProvider(
     IDesktopCloudAccessGateway cloudAccess,
-    HttpClient httpClient,
     ProjectWorkspaceService workspace,
     ProjectManifest project,
     string providerId,
     string modelId)
     : ITranslationProvider, ILocalJobAwareTranslationProvider
 {
-    private const int ProviderMaximumAttempts = 3;
+    private static readonly TimeSpan MaximumWait = TimeSpan.FromMinutes(10);
     private readonly string _providerId = TranslationProviders.Normalize(providerId);
     private readonly SemaphoreSlim _settlementGate = new(1, 1);
     private LocalJob? _job;
@@ -35,45 +34,47 @@ public sealed class ServerManagedTranslationProvider(
         TranslationSceneRequest request,
         CancellationToken cancellationToken)
     {
-        var job = _job ?? throw new InvalidOperationException(
+        var localJob = _job ?? throw new InvalidOperationException(
             "Cloud translation provider has not been bound to a local job.");
-        var estimate = EstimateUsage(request);
         var settlement = new CloudUsageSettlement
         {
             RequestId = Guid.NewGuid(),
             ProviderCode = ProviderId,
             ModelId = ModelId,
-            EstimatedInputUnits = estimate.ReservedInputTokens,
-            EstimatedOutputUnits = estimate.ReservedOutputTokens,
-            Status = "AUTHORIZING",
+            Status = "SUBMITTING",
         };
         await MutateSettlementAsync(
-            () => job.CloudSettlements.Add(settlement),
+            () => localJob.CloudSettlements.Add(settlement),
             cancellationToken);
 
-        CloudAuthorizationApiResponse authorization;
+        CloudTranslationJobApiResponse response;
         try
         {
-            authorization = await cloudAccess.AuthorizeAsync(
-                new AuthorizeCloudAccessApiRequest(
-                    settlement.RequestId,
-                    project.ProjectId,
-                    job.JobId,
-                    "TRANSLATION",
-                    ProviderId,
-                    ModelId,
-                    estimate.ReservedInputTokens,
-                    estimate.ReservedOutputTokens),
+            response = await cloudAccess.CreateTranslationAsync(
+                MapRequest(settlement.RequestId, localJob, request),
                 cancellationToken);
+            await ApplyResponseAsync(settlement, response, cancellationToken);
         }
-        catch (ApiClientException exception)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             await MutateSettlementAsync(() =>
             {
-                settlement.Status = "AUTHORIZATION_FAILED";
-                settlement.ErrorMessage = exception.Message;
+                settlement.Status = "SUBMISSION_UNKNOWN";
+                settlement.ErrorMessage = "Không xác định Server đã nhận tác vụ trước khi thao tác bị hủy.";
                 settlement.UpdatedAtUtc = DateTime.UtcNow;
             }, CancellationToken.None);
+            throw;
+        }
+        catch (ApiClientException exception)
+        {
+            if (IsRetryableServerError(exception))
+            {
+                await MarkSubmissionUnknownAsync(settlement, exception.Message);
+            }
+            else
+            {
+                await MarkSubmissionFailureAsync(settlement, exception.Message);
+            }
             throw new TranslationProviderException(
                 exception.Code,
                 exception.Message,
@@ -82,155 +83,173 @@ public sealed class ServerManagedTranslationProvider(
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
         {
-            await MutateSettlementAsync(() =>
-            {
-                settlement.Status = "AUTHORIZATION_FAILED";
-                settlement.ErrorMessage = exception.Message;
-                settlement.UpdatedAtUtc = DateTime.UtcNow;
-            }, CancellationToken.None);
+            await MarkSubmissionUnknownAsync(settlement, exception.Message);
             throw new TranslationProviderException(
                 "CLOUD_CONTROL_UNAVAILABLE",
-                "Không thể xin quyền sử dụng Cloud từ Server.",
+                "Không thể gửi tác vụ dịch Cloud tới Server.",
                 retryable: true,
                 exception);
         }
 
-        await MutateSettlementAsync(() =>
+        var startedAt = DateTime.UtcNow;
+        var delay = TimeSpan.FromMilliseconds(400);
+        while (!IsTerminal(response.Status))
         {
-            settlement.ReservationId = authorization.ReservationId;
-            settlement.UnitCode = authorization.UnitCode;
-            settlement.ExpiresAtUtc = authorization.ExpiresAtUtc;
-            settlement.Status = "HELD";
-            settlement.ErrorMessage = null;
-            settlement.UpdatedAtUtc = DateTime.UtcNow;
-        }, cancellationToken);
-
-        var provider = CreateProvider(authorization.ApiKey);
-        try
-        {
-            var result = await provider.TranslateAsync(request, cancellationToken);
-            var usageWasEstimated = TotalTokens(result.Usage) == 0;
-            var usage = NormalizeSuccessfulUsage(result.Usage, estimate);
-            await CommitOrPersistAsync(settlement, usage, cancellationToken, usageWasEstimated);
-            return result with { Usage = usage };
-        }
-        catch (TranslationProviderException exception)
-        {
-            if (TotalTokens(exception.Usage) > 0)
+            if (DateTime.UtcNow - startedAt > MaximumWait)
             {
-                await CommitOrPersistAsync(settlement, exception.Usage!, CancellationToken.None);
+                throw new TranslationProviderException(
+                    "CLOUD_TRANSLATION_WAIT_TIMEOUT",
+                    "Server vẫn đang xử lý tác vụ dịch Cloud. Có thể tiếp tục đồng bộ khi mở lại dự án.",
+                    retryable: true);
             }
-            else if (IsUnknownProviderOutcome(exception))
+
+            try
+            {
+                await Task.Delay(delay, cancellationToken);
+                response = await cloudAccess.GetTranslationAsync(
+                    response.TranslationJobId,
+                    cancellationToken);
+                await ApplyResponseAsync(settlement, response, CancellationToken.None);
+                delay = TimeSpan.FromMilliseconds(Math.Min(2000, delay.TotalMilliseconds * 1.4));
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                await TryCancelAsync(settlement, response.TranslationJobId);
+                throw;
+            }
+            catch (Exception exception) when (exception is ApiClientException or HttpRequestException or TaskCanceledException)
             {
                 await MutateSettlementAsync(() =>
                 {
-                    settlement.Status = "UNKNOWN";
                     settlement.ErrorMessage = exception.Message;
                     settlement.UpdatedAtUtc = DateTime.UtcNow;
                 }, CancellationToken.None);
+                delay = TimeSpan.FromSeconds(2);
             }
-            else
-            {
-                await ReleaseOrPersistAsync(settlement, CancellationToken.None);
-            }
+        }
 
-            throw;
-        }
-        catch
+        if (response.Status == "SUCCEEDED" && response.Items is { Count: > 0 })
         {
-            await ReleaseOrPersistAsync(settlement, CancellationToken.None);
-            throw;
+            var usage = new TranslationUsage(
+                Math.Max(0, response.ActualInputTokens ?? 0),
+                Math.Max(0, response.ActualOutputTokens ?? 0),
+                Math.Max(0, response.CachedInputTokens ?? 0),
+                Math.Max(0, response.ApiRequests),
+                Math.Max(0, response.RetryRequests));
+            return new TranslationSceneResult(
+                response.ProviderCode,
+                response.ModelId,
+                response.ModelId,
+                response.Items.Select(item => new TranslationItemResult(
+                    item.CueId,
+                    item.TranslatedText,
+                    item.Confidence,
+                    item.Warnings,
+                    item.WasReviewed,
+                    item.WasAutoRepaired)).ToArray(),
+                usage);
         }
+
+        throw new TranslationProviderException(
+            response.ErrorCode ?? "CLOUD_TRANSLATION_FAILED",
+            response.ErrorMessage ?? "Server không hoàn thành được tác vụ dịch Cloud.",
+            retryable: response.Status is "UNKNOWN");
     }
 
-    private ITranslationProvider CreateProvider(string apiKey) => ProviderId switch
-    {
-        TranslationProviders.OpenAi => new OpenAiTranslationProvider(httpClient, apiKey, ModelId),
-        TranslationProviders.Gemini => new GeminiTranslationProvider(httpClient, apiKey, ModelId),
-        TranslationProviders.DeepSeek => new DeepSeekTranslationProvider(httpClient, apiKey, ModelId),
-        TranslationProviders.Groq => new GroqTranslationProvider(httpClient, apiKey, ModelId),
-        _ => throw new InvalidOperationException("Nhà cung cấp dịch Cloud chưa được hỗ trợ."),
-    };
+    private CloudTranslationCreateApiRequest MapRequest(
+        Guid requestId,
+        LocalJob localJob,
+        TranslationSceneRequest request) => new(
+            requestId,
+            project.ProjectId,
+            localJob.JobId,
+            ProviderId,
+            ModelId,
+            request.ProjectName,
+            request.SourceLanguage,
+            request.TargetLanguage,
+            request.ProjectSummary,
+            request.CharacterInstructions,
+            request.StyleInstructions,
+            request.ChapterContext,
+            request.Pass.ToString(),
+            request.Glossary.Select(item => new CloudTranslationGlossaryEntryApiRequest(
+                item.SourceText,
+                item.TargetText,
+                item.Note)).ToArray(),
+            request.TranslationMemory.Select(item => new CloudTranslationMemoryEntryApiRequest(
+                item.SourceText,
+                item.TranslatedText,
+                item.UpdatedAtUtc)).ToArray(),
+            request.Cues.Select(item => new CloudTranslationCueApiRequest(
+                item.CueId,
+                item.StartMilliseconds,
+                item.EndMilliseconds,
+                item.Speaker,
+                item.OriginalText,
+                item.IsTarget,
+                item.SuggestedMaximumCharacters,
+                item.CandidateTranslation)).ToArray());
 
-    private async Task CommitOrPersistAsync(
+    private async Task ApplyResponseAsync(
         CloudUsageSettlement settlement,
-        TranslationUsage usage,
-        CancellationToken cancellationToken,
-        bool usageWasEstimated = false)
-    {
-        if (settlement.ReservationId is not Guid reservationId)
-        {
-            return;
-        }
-
-        await MutateSettlementAsync(() =>
-        {
-            settlement.UsageWasEstimated = usageWasEstimated;
-            settlement.ActualInputUnits = Math.Max(0, usage.InputTokens);
-            settlement.ActualOutputUnits = Math.Max(0, usage.OutputTokens);
-            settlement.CachedInputUnits = Math.Clamp(
-                usage.CachedInputTokens,
-                0,
-                settlement.ActualInputUnits);
-            settlement.ApiRequests = Math.Max(0, usage.ApiRequests);
-            settlement.RetryRequests = Math.Max(0, usage.RetryRequests);
-            settlement.Status = "PENDING_COMMIT";
-            settlement.ErrorMessage = null;
-            settlement.UpdatedAtUtc = DateTime.UtcNow;
-        }, CancellationToken.None);
-        try
-        {
-            var response = await cloudAccess.CommitAsync(
-                reservationId,
-                ToCommitRequest(settlement),
-                cancellationToken);
-            await MutateSettlementAsync(() =>
-            {
-                settlement.Status = response.Status;
-                settlement.ErrorMessage = null;
-                settlement.UpdatedAtUtc = DateTime.UtcNow;
-            }, CancellationToken.None);
-        }
-        catch (Exception exception) when (exception is ApiClientException or HttpRequestException or TaskCanceledException)
-        {
-            await MutateSettlementAsync(() =>
-            {
-                settlement.Status = "PENDING_COMMIT";
-                settlement.ErrorMessage = exception.Message;
-                settlement.UpdatedAtUtc = DateTime.UtcNow;
-            }, CancellationToken.None);
-        }
-    }
-
-    private async Task ReleaseOrPersistAsync(
-        CloudUsageSettlement settlement,
+        CloudTranslationJobApiResponse response,
         CancellationToken cancellationToken)
     {
-        if (settlement.ReservationId is not Guid reservationId)
+        await MutateSettlementAsync(() =>
         {
-            return;
-        }
+            settlement.TranslationJobId = response.TranslationJobId;
+            settlement.ProviderCode = response.ProviderCode;
+            settlement.ModelId = response.ModelId;
+            settlement.UnitCode = "LLM_TOKEN";
+            settlement.Status = response.Status;
+            settlement.EstimatedInputUnits = response.EstimatedInputTokens;
+            settlement.EstimatedOutputUnits = response.EstimatedOutputTokens;
+            settlement.ActualInputUnits = Math.Max(0, response.ActualInputTokens ?? 0);
+            settlement.ActualOutputUnits = Math.Max(0, response.ActualOutputTokens ?? 0);
+            settlement.CachedInputUnits = Math.Max(0, response.CachedInputTokens ?? 0);
+            settlement.ApiRequests = Math.Max(0, response.ApiRequests);
+            settlement.RetryRequests = Math.Max(0, response.RetryRequests);
+            settlement.UsageWasEstimated = response.UsageSource == "ESTIMATED";
+            settlement.ErrorMessage = response.ErrorMessage;
+            settlement.UpdatedAtUtc = DateTime.UtcNow;
+        }, cancellationToken);
+    }
 
+    private async Task TryCancelAsync(CloudUsageSettlement settlement, Guid translationJobId)
+    {
         try
         {
-            var response = await cloudAccess.ReleaseAsync(reservationId, cancellationToken);
-            await MutateSettlementAsync(() =>
-            {
-                settlement.Status = response.Status;
-                settlement.ErrorMessage = null;
-                settlement.UpdatedAtUtc = DateTime.UtcNow;
-            }, CancellationToken.None);
+            var response = await cloudAccess.CancelTranslationAsync(
+                translationJobId,
+                CancellationToken.None);
+            await ApplyResponseAsync(settlement, response, CancellationToken.None);
         }
         catch (Exception exception) when (exception is ApiClientException or HttpRequestException or TaskCanceledException)
         {
             await MutateSettlementAsync(() =>
             {
-                settlement.Status = "PENDING_RELEASE";
                 settlement.ErrorMessage = exception.Message;
                 settlement.UpdatedAtUtc = DateTime.UtcNow;
             }, CancellationToken.None);
         }
     }
+
+    private Task MarkSubmissionFailureAsync(CloudUsageSettlement settlement, string message) =>
+        MutateSettlementAsync(() =>
+        {
+            settlement.Status = "SUBMISSION_FAILED";
+            settlement.ErrorMessage = message;
+            settlement.UpdatedAtUtc = DateTime.UtcNow;
+        }, CancellationToken.None);
+
+    private Task MarkSubmissionUnknownAsync(CloudUsageSettlement settlement, string message) =>
+        MutateSettlementAsync(() =>
+        {
+            settlement.Status = "SUBMISSION_UNKNOWN";
+            settlement.ErrorMessage = message;
+            settlement.UpdatedAtUtc = DateTime.UtcNow;
+        }, CancellationToken.None);
 
     private async Task MutateSettlementAsync(Action mutation, CancellationToken cancellationToken)
     {
@@ -246,61 +265,12 @@ public sealed class ServerManagedTranslationProvider(
         }
     }
 
-    private static TranslationUsage NormalizeSuccessfulUsage(
-        TranslationUsage? usage,
-        CloudUsageEstimate estimate)
-    {
-        if (TotalTokens(usage) > 0)
-        {
-            return usage!;
-        }
-
-        return new TranslationUsage(
-            estimate.FallbackInputTokens,
-            estimate.FallbackOutputTokens,
-            ApiRequests: 1);
-    }
-
-    private static CloudUsageEstimate EstimateUsage(TranslationSceneRequest request)
-    {
-        var promptCharacters = TranslationPromptBuilder.SystemPrompt.Length
-            + TranslationPromptBuilder.JsonOutputInstruction.Length
-            + TranslationPromptBuilder.BuildUserPrompt(request).Length;
-        var estimatedInput = Math.Max(128L, (long)Math.Ceiling(promptCharacters / 2d));
-        var expectedOutputCharacters = request.Cues
-            .Where(item => item.IsTarget)
-            .Sum(item => Math.Max(32, item.SuggestedMaximumCharacters));
-        var estimatedOutput = Math.Max(256L, (long)Math.Ceiling(expectedOutputCharacters * 1.5d) + 180);
-        return new CloudUsageEstimate(
-            estimatedInput,
-            estimatedOutput,
-            checked(estimatedInput * ProviderMaximumAttempts),
-            checked(estimatedOutput * ProviderMaximumAttempts));
-    }
-
-    private static CommitCloudUsageApiRequest ToCommitRequest(CloudUsageSettlement settlement) => new(
-        settlement.ActualInputUnits,
-        settlement.ActualOutputUnits,
-        settlement.CachedInputUnits,
-        settlement.ApiRequests,
-        settlement.RetryRequests,
-        ProviderRequestId: null);
-
-    private static long TotalTokens(TranslationUsage? usage) => usage is null
-        ? 0
-        : Math.Max(0, usage.InputTokens) + Math.Max(0, usage.OutputTokens);
-
-    private static bool IsUnknownProviderOutcome(TranslationProviderException exception) =>
-        exception.Code is "TRANSLATION_PROVIDER_TIMEOUT" or "TRANSLATION_NETWORK_ERROR";
+    private static bool IsTerminal(string status) =>
+        status is "SUCCEEDED" or "FAILED" or "UNKNOWN" or "CANCELLED";
 
     private static bool IsRetryableServerError(ApiClientException exception) =>
-        exception.StatusCode >= 500 || exception.Code is "SERVER_UNAVAILABLE" or "CLOUD_CONTROL_UNAVAILABLE";
-
-    private sealed record CloudUsageEstimate(
-        long FallbackInputTokens,
-        long FallbackOutputTokens,
-        long ReservedInputTokens,
-        long ReservedOutputTokens);
+        exception.StatusCode >= 500
+        || exception.Code is "SERVER_UNAVAILABLE" or "CLOUD_CONTROL_UNAVAILABLE";
 }
 
 public sealed class CloudUsageSettlementReconciler(
@@ -312,35 +282,27 @@ public sealed class CloudUsageSettlementReconciler(
         var changed = false;
         foreach (var settlement in project.Jobs
             .SelectMany(job => job.CloudSettlements ?? [])
-            .Where(item => item.ReservationId is not null
-                && item.Status is "PENDING_COMMIT" or "PENDING_RELEASE" or "UNKNOWN"))
+            .Where(item => item.Status is "SUBMITTING" or "SUBMISSION_UNKNOWN"
+                or "QUEUED" or "PROCESSING" or "SETTLING"))
         {
             try
             {
-                var reservationId = settlement.ReservationId!.Value;
-                CloudReservationApiResponse response;
-                if (settlement.Status == "PENDING_COMMIT")
-                {
-                    response = await cloudAccess.CommitAsync(
-                        reservationId,
-                        ToCommitRequest(settlement),
+                var response = settlement.TranslationJobId is Guid translationJobId
+                    ? await cloudAccess.GetTranslationAsync(translationJobId, cancellationToken)
+                    : await cloudAccess.GetTranslationByRequestAsync(
+                        settlement.RequestId,
                         cancellationToken);
-                }
-                else if (settlement.Status == "PENDING_RELEASE")
-                {
-                    response = await cloudAccess.ReleaseAsync(reservationId, cancellationToken);
-                }
-                else
-                {
-                    response = await cloudAccess.GetStatusAsync(reservationId, cancellationToken);
-                    if (response.Status == "HELD")
-                    {
-                        continue;
-                    }
-                }
-
+                settlement.TranslationJobId = response.TranslationJobId;
                 settlement.Status = response.Status;
-                settlement.ErrorMessage = null;
+                settlement.EstimatedInputUnits = response.EstimatedInputTokens;
+                settlement.EstimatedOutputUnits = response.EstimatedOutputTokens;
+                settlement.ActualInputUnits = Math.Max(0, response.ActualInputTokens ?? 0);
+                settlement.ActualOutputUnits = Math.Max(0, response.ActualOutputTokens ?? 0);
+                settlement.CachedInputUnits = Math.Max(0, response.CachedInputTokens ?? 0);
+                settlement.ApiRequests = Math.Max(0, response.ApiRequests);
+                settlement.RetryRequests = Math.Max(0, response.RetryRequests);
+                settlement.UsageWasEstimated = response.UsageSource == "ESTIMATED";
+                settlement.ErrorMessage = response.ErrorMessage;
                 settlement.UpdatedAtUtc = DateTime.UtcNow;
                 changed = true;
             }
@@ -357,12 +319,4 @@ public sealed class CloudUsageSettlementReconciler(
             await workspace.SaveAsync(project, CancellationToken.None);
         }
     }
-
-    private static CommitCloudUsageApiRequest ToCommitRequest(CloudUsageSettlement settlement) => new(
-        settlement.ActualInputUnits,
-        settlement.ActualOutputUnits,
-        settlement.CachedInputUnits,
-        settlement.ApiRequests,
-        settlement.RetryRequests,
-        ProviderRequestId: null);
 }

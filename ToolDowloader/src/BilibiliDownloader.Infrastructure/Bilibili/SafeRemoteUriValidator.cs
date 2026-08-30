@@ -58,38 +58,11 @@ public sealed class SafeRemoteUriValidator : IRemoteUriValidator
             throw new AppException(AppErrorCode.NetworkError, "Không thể phân giải máy chủ media.", exception);
         }
 
-        if (addresses.Length == 0 || addresses.Any(IsPrivateOrReserved))
+        if (addresses.Length == 0 || addresses.Any(RemoteAddressSafety.IsPrivateOrReserved))
         {
             throw new AppException(AppErrorCode.NetworkError, "Media URL trỏ tới địa chỉ mạng không an toàn.");
         }
 
         return uri;
-    }
-
-    private static bool IsPrivateOrReserved(IPAddress address)
-    {
-        if (IPAddress.IsLoopback(address) || address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || address.IsIPv6Multicast)
-        {
-            return true;
-        }
-
-        if (address.IsIPv4MappedToIPv6)
-        {
-            address = address.MapToIPv4();
-        }
-
-        if (address.AddressFamily == AddressFamily.InterNetworkV6)
-        {
-            var ipv6Bytes = address.GetAddressBytes();
-            return (ipv6Bytes[0] & 0xFE) == 0xFC || address.Equals(IPAddress.IPv6None);
-        }
-
-        var bytes = address.GetAddressBytes();
-        return bytes[0] is 0 or 10 or 127 ||
-               bytes[0] >= 224 ||
-               bytes[0] == 169 && bytes[1] == 254 ||
-               bytes[0] == 172 && bytes[1] is >= 16 and <= 31 ||
-               bytes[0] == 192 && bytes[1] == 168 ||
-               bytes[0] == 100 && bytes[1] is >= 64 and <= 127;
     }
 }

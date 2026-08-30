@@ -8,11 +8,7 @@ type TranslationSettingsEditorProps = {
   sourceLanguageCode: string
   subtitleCount: number
   disabled?: boolean
-  onSave: (
-    settings: TranslationSettingsInfo,
-    apiKey?: string,
-    clearApiKey?: boolean,
-  ) => void
+  onSave: (settings: TranslationSettingsInfo) => void
 }
 
 function defaultModel(
@@ -73,7 +69,7 @@ export function TranslationSettingsEditor({
   }
 
   const save = () => {
-    onSave(draft, undefined, false)
+    onSave(draft)
   }
 
   return (
@@ -129,9 +125,9 @@ export function TranslationSettingsEditor({
           <span><ServerCog size={17} /></span>
           <div>
             <strong>API key do Server quản lý</strong>
-            <small>App chỉ nhận key vào RAM khi bắt đầu mỗi lượt Cloud, sau đó gọi thẳng nhà cung cấp.</small>
+            <small>App gửi tác vụ tới TOOL_VIETSUB Server; Server tự gọi nhà cung cấp và trả kết quả đã chốt usage.</small>
           </div>
-          <em><ShieldCheck size={12} /> Không lưu local</em>
+          <em><ShieldCheck size={12} /> Key không rời Server</em>
         </div>
       ) : null}
 

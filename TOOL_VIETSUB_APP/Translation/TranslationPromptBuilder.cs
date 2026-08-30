@@ -1,9 +1,15 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+#if !TOOL_VIETSUB_SERVER
 using TOOL_VIETSUB_APP.Core;
+#endif
 
+#if TOOL_VIETSUB_SERVER
+namespace TOOL_VIETSUB.Cloud.Translation;
+#else
 namespace TOOL_VIETSUB_APP.Translation;
+#endif
 
 public static class TranslationPromptBuilder
 {

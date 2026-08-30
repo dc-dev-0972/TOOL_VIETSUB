@@ -14,7 +14,6 @@ namespace TOOL_VIETSUB.Cloud;
 public sealed partial class CloudAccessService(
     ToolVietSubDbContext database,
     EntitlementService entitlementService,
-    CloudCredentialProtector protector,
     IOptions<CloudAccessOptions> options)
 {
     private static readonly HashSet<string> SupportedProviders =
@@ -94,8 +93,7 @@ public sealed partial class CloudAccessService(
                 duplicateBalance.UsedUnits,
                 duplicateBalance.HeldUnits,
                 duplicateBalance.RemainingUnits,
-                true,
-                protector.Unprotect(existing.Credential.EncryptedApiKey)));
+                true));
         }
 
         if (request.ProjectId is Guid projectId
@@ -229,8 +227,7 @@ public sealed partial class CloudAccessService(
             balance.UsedUnits,
             balance.HeldUnits + reservedUnits,
             Math.Max(0, balance.RemainingUnits - reservedUnits),
-            false,
-            protector.Unprotect(credential.EncryptedApiKey)));
+            false));
     }
 
     public async Task<CloudAccessResult<CloudReservationResponse>> CommitAsync(

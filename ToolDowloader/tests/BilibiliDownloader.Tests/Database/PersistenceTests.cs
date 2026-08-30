@@ -67,6 +67,48 @@ public sealed class PersistenceTests
         Assert.Empty(await service.GetRecentAsync());
     }
 
+    [Fact]
+    public async Task HistoryService_ReenqueueInterruptedJob_ReusesStableJobId()
+    {
+        using var directory = new TemporaryDirectory();
+        var factory = CreateFactory(directory.Path);
+        await EnsureCreatedAsync(factory);
+        var service = new HistoryService(factory);
+        var id = Guid.NewGuid();
+        var history = new DownloadHistory
+        {
+            Id = id,
+            VideoId = "BV1BLBeB9E9c",
+            SourceUrl = "https://www.bilibili.com/video/BV1BLBeB9E9c/",
+            Title = "Video",
+            Quality = "1080P",
+            Format = "MP4",
+            Status = DownloadStatus.Interrupted,
+            ErrorCode = "INTERRUPTED",
+            ErrorMessage = "Stopped",
+            CreatedAtUtc = DateTime.UtcNow,
+            CompletedAtUtc = DateTime.UtcNow
+        };
+        await service.AddAsync(history);
+
+        await service.AddAsync(new DownloadHistory
+        {
+            Id = id,
+            VideoId = history.VideoId,
+            SourceUrl = history.SourceUrl,
+            Title = history.Title,
+            Quality = history.Quality,
+            Format = history.Format,
+            Status = DownloadStatus.Queued,
+            CreatedAtUtc = history.CreatedAtUtc
+        });
+
+        var stored = Assert.Single(await service.GetRecentAsync());
+        Assert.Equal(DownloadStatus.Queued, stored.Status);
+        Assert.Null(stored.ErrorCode);
+        Assert.Null(stored.CompletedAtUtc);
+    }
+
     private static TestDbContextFactory CreateFactory(string directory)
     {
         var options = new DbContextOptionsBuilder<AppDbContext>()

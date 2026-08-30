@@ -732,6 +732,8 @@ public sealed class CloudUsageSettlement
 
     public Guid? ReservationId { get; set; }
 
+    public Guid? TranslationJobId { get; set; }
+
     public string ProviderCode { get; set; } = string.Empty;
 
     public string ModelId { get; set; } = string.Empty;

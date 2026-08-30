@@ -1,0 +1,81 @@
+@page
+@model TOOL_VIETSUB.Pages.Admin.CloudTranslationsModel
+@{
+    Layout = "_AdminLayout";
+    ViewData["Title"] = "Tác vụ Cloud";
+    var overview = Model.Report.Overview;
+    static string StatusLabel(string status) => status switch
+    {
+        "QUEUED" => "Đang chờ",
+        "PROCESSING" => "Đang gọi Provider",
+        "SETTLING" => "Đang chốt usage",
+        "SUCCEEDED" => "Hoàn thành",
+        "FAILED" => "Thất bại",
+        "UNKNOWN" => "Cần đối soát",
+        "CANCELLED" => "Đã hủy",
+        _ => status,
+    };
+}
+
+<section class="admin-light-heading">
+    <div>
+        <span>SERVER-MANAGED CLOUD PROXY</span>
+        <h1>Theo dõi tác vụ, token và lỗi Provider.</h1>
+        <p>API key chỉ được giải mã bên trong Server. Desktop gửi nội dung dịch và nhận lại kết quả, không nhận credential.</p>
+    </div>
+    <div class="admin-light-period">
+        <small>TRẠNG THÁI PROXY</small>
+        <strong>@(overview.UnknownJobs == 0 ? "Đang kiểm soát" : $"{overview.UnknownJobs} job cần đối soát")</strong>
+    </div>
+</section>
+
+<section class="admin-light-stats" aria-label="Tổng quan Cloud translation">
+    <article><span class="is-blue"><svg class="admin-icon"><use href="#admin-icon-clock"></use></svg></span><div><small>ĐANG CHỜ</small><strong>@overview.QueuedJobs.ToString("N0")</strong><em>job trong hàng đợi</em></div></article>
+    <article><span class="is-violet"><svg class="admin-icon"><use href="#admin-icon-tokens"></use></svg></span><div><small>ĐANG XỬ LÝ</small><strong>@overview.ActiveJobs.ToString("N0")</strong><em>gọi Provider hoặc chốt usage</em></div></article>
+    <article><span class="is-emerald"><svg class="admin-icon"><use href="#admin-icon-check"></use></svg></span><div><small>THÀNH CÔNG HÔM NAY</small><strong>@overview.SucceededToday.ToString("N0")</strong><em>@overview.UsedTokensThisMonth.ToString("N0") token trong tháng</em></div></article>
+    <article><span class="is-amber"><svg class="admin-icon"><use href="#admin-icon-alert"></use></svg></span><div><small>CẦN KIỂM TRA</small><strong>@overview.UnknownJobs.ToString("N0")</strong><em>@overview.FailedToday.ToString("N0") lỗi xác định hôm nay</em></div></article>
+</section>
+
+<section class="admin-finance-filter-card">
+    <form method="get">
+        <label><span>Trạng thái</span><select asp-for="Status"><option value="">Tất cả</option><option>QUEUED</option><option>PROCESSING</option><option>SETTLING</option><option>SUCCEEDED</option><option>FAILED</option><option>UNKNOWN</option><option>CANCELLED</option></select></label>
+        <label><span>Provider</span><select asp-for="Provider"><option value="">Tất cả</option><option value="openai">OpenAI</option><option value="gemini">Gemini</option><option value="deepseek">DeepSeek</option><option value="groq">Groq</option></select></label>
+        <button type="submit">Lọc dữ liệu</button>
+        <a asp-page="/Admin/CloudTranslations">Đặt lại</a>
+    </form>
+</section>
+
+<section class="admin-finance-table-card">
+    <header><div><span class="admin-section-icon"><svg class="admin-icon"><use href="#admin-icon-tokens"></use></svg></span><div><h2>Nhật ký tác vụ Cloud</h2><p>@Model.Report.TotalCount.ToString("N0") tác vụ phù hợp bộ lọc</p></div></div></header>
+    <div class="admin-table-scroll">
+        <table>
+            <thead><tr><th>Thời gian</th><th>Người dùng</th><th>Provider / model</th><th>Trạng thái</th><th>Token</th><th>Request</th><th>Lỗi</th></tr></thead>
+            <tbody>
+            @if (Model.Report.Items.Count == 0)
+            {
+                <tr><td colspan="7"><div class="admin-table-empty">Chưa có tác vụ Cloud phù hợp.</div></td></tr>
+            }
+            @foreach (var item in Model.Report.Items)
+            {
+                <tr>
+                    <td><strong>@item.CreatedAtUtc.ToLocalTime().ToString("dd/MM/yyyy HH:mm:ss")</strong><small>@item.TranslationJobId.ToString("N")[..10]</small></td>
+                    <td><strong>@item.UserEmail</strong></td>
+                    <td><strong>@item.ProviderCode</strong><small>@item.ModelId</small></td>
+                    <td><span class="admin-status-pill is-@item.Status.ToLowerInvariant()">@StatusLabel(item.Status)</span><small>@(item.UsageSource == "ESTIMATED" ? "usage ước tính" : item.UsageSource?.ToLowerInvariant())</small></td>
+                    <td><strong>@((item.ActualTokens ?? item.ReservedTokens).ToString("N0"))</strong><small>@(item.ActualTokens is null ? "đang giữ" : $"giữ {item.ReservedTokens:N0}")</small></td>
+                    <td><strong>@item.ApiRequests.ToString("N0")</strong><small>@item.RetryRequests.ToString("N0") retry</small></td>
+                    <td><strong>@(item.ErrorCode ?? "—")</strong><small title="@item.ErrorMessage">@(item.ErrorMessage ?? "Không có lỗi")</small></td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+    @if (Model.Report.TotalPages > 1)
+    {
+        <nav class="admin-pagination">
+            <a class="@(Model.Report.Page <= 1 ? "is-disabled" : null)" asp-route-status="@Model.Status" asp-route-provider="@Model.Provider" asp-route-pageNumber="@(Model.Report.Page - 1)">Trước</a>
+            <span>Trang @Model.Report.Page / @Model.Report.TotalPages</span>
+            <a class="@(Model.Report.Page >= Model.Report.TotalPages ? "is-disabled" : null)" asp-route-status="@Model.Status" asp-route-provider="@Model.Provider" asp-route-pageNumber="@(Model.Report.Page + 1)">Sau</a>
+        </nav>
+    }
+</section>

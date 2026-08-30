@@ -13,8 +13,27 @@ public sealed class WindowService(
     IBilibiliService bilibiliService,
     IDownloadManager downloadManager,
     IQualitySelectionService qualitySelectionService,
+    IChannelScanService channelScanService,
+    IChannelCatalogService channelCatalogService,
+    IChannelDownloadCoordinator channelDownloadCoordinator,
     ILoggerFactory loggerFactory) : IWindowService
 {
+    public Task ShowChannelDownloadsAsync(
+        IWin32Window owner,
+        string? channelInput = null,
+        bool scanImmediately = false)
+    {
+        using var form = new ChannelDownloadForm(
+            channelScanService,
+            channelCatalogService,
+            channelDownloadCoordinator,
+            settingsService,
+            loggerFactory.CreateLogger<ChannelDownloadForm>());
+        form.ConfigureInitialScan(channelInput, scanImmediately);
+        form.ShowDialog(owner);
+        return Task.CompletedTask;
+    }
+
     public Task ShowSettingsAsync(IWin32Window owner)
     {
         using var form = new SettingsForm(

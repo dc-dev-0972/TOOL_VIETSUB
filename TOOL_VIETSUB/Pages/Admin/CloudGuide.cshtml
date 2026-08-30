@@ -42,7 +42,7 @@
     <section id="guide-flow" class="admin-guide-section">
         <header class="admin-guide-section-heading">
             <span>01</span>
-            <div><small>LUỒNG HOẠT ĐỘNG</small><h2>Một lượt dịch Cloud đi qua 5 bước</h2><p>Server kiểm tra và giữ hạn mức trước khi desktop nhận API key.</p></div>
+            <div><small>LUỒNG HOẠT ĐỘNG</small><h2>Một lượt dịch Cloud đi qua 5 bước</h2><p>Desktop gửi nội dung; Server giữ hạn mức, tự gọi Provider và trả kết quả.</p></div>
         </header>
         <div class="admin-guide-flow">
             <article>
@@ -72,8 +72,8 @@
             </article>
         </div>
         <div class="admin-guide-responsibility">
-            <div><strong>Desktop</strong><span>Ước tính token, gọi provider trực tiếp và báo usage.</span></div>
-            <div><strong>Server</strong><span>Kiểm tra gói, giữ quota, cấp key và ghi ledger.</span></div>
+            <div><strong>Desktop</strong><span>Gửi job dịch, theo dõi trạng thái và nhận kết quả.</span></div>
+            <div><strong>Server</strong><span>Kiểm tra gói, giữ quota, gọi Provider và ghi ledger.</span></div>
             <div><strong>Provider</strong><span>Trả input/output token thực tế của request.</span></div>
         </div>
     </section>
@@ -154,7 +154,7 @@
         </div>
         <div class="admin-guide-security-note">
             <svg class="admin-icon"><use href="#admin-icon-alert"></use></svg>
-            <div><strong>API key được giải mã và gửi cho desktop qua HTTPS.</strong><p>Desktop giữ key trong bộ nhớ để gọi thẳng provider; prompt và kết quả dịch không đi qua Server. Đây là mô hình local-first, nhưng không thể xem key là bí mật tuyệt đối trước một user có kỹ thuật phân tích ứng dụng.</p></div>
+            <div><strong>API key không rời khỏi Server.</strong><p>Server chỉ giải mã credential ngay trước khi gọi Provider. Desktop không nhận, không lưu và không sử dụng API key do hệ thống quản lý.</p></div>
         </div>
     </section>
 

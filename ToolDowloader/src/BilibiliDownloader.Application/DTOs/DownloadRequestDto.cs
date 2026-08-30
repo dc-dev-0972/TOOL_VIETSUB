@@ -13,4 +13,5 @@ public sealed record DownloadRequestDto
     public required string OutputDirectory { get; init; }
     public string Format { get; init; } = "MP4";
     public string? OutputPath { get; init; }
+    public bool PreservePartialOnCancellation { get; init; }
 }

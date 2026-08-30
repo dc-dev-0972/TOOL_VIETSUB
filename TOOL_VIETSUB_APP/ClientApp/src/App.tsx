@@ -83,7 +83,6 @@ const defaultTranslationSettings: TranslationSettingsInfo = {
   qualityMode: 'balanced',
   reviewEnabled: true,
   fallbackToLocal: false,
-  apiKeyConfigured: false,
   projectContext: '',
   characterInstructions: '',
   styleInstructions: 'Tiếng Việt tự nhiên, rõ nghĩa, phù hợp lời thoại và không tự ý thêm thông tin.',
@@ -2366,12 +2365,10 @@ function App() {
                 ocrProcessingProfile,
               })
             }}
-            onTranslationSettingsChange={(settings, apiKey, clearApiKey) => {
+            onTranslationSettingsChange={(settings) => {
               if (hasNativeHost()) {
                 postToHost('project:translation-settings:update', {
                   ...settings,
-                  apiKey,
-                  clearApiKey: Boolean(clearApiKey),
                 })
                 return
               }
@@ -2380,10 +2377,7 @@ function App() {
                 settings: {
                   ...current.settings,
                   translationModelId: settings.modelId,
-                  translation: {
-                    ...settings,
-                    apiKeyConfigured: clearApiKey ? false : settings.apiKeyConfigured || Boolean(apiKey),
-                  },
+                  translation: settings,
                 },
               }) : current)
             }}

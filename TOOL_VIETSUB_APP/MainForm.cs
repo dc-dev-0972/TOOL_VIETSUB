@@ -1360,13 +1360,6 @@ public sealed class MainForm : Form
             return;
         }
 
-        var apiKey = message.TryGetProperty("apiKey", out var apiKeyElement)
-            && apiKeyElement.ValueKind == JsonValueKind.String
-            ? apiKeyElement.GetString()
-            : null;
-        var clearApiKey = message.TryGetProperty("clearApiKey", out var clearElement)
-            && clearElement.ValueKind is JsonValueKind.True or JsonValueKind.False
-            && clearElement.GetBoolean();
         try
         {
             var state = await _workspaceCoordinator.UpdateTranslationSettingsAsync(
@@ -1379,8 +1372,6 @@ public sealed class MainForm : Form
                 characterElement.GetString() ?? string.Empty,
                 styleElement.GetString() ?? string.Empty,
                 glossaryElement.GetString() ?? string.Empty,
-                apiKey,
-                clearApiKey,
                 _lifetimeCancellation.Token);
             PostMessage(new { type = "project:state", project = state });
             PostMessage(new { type = "translation:settings:saved" });

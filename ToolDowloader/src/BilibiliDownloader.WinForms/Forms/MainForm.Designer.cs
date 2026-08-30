@@ -9,6 +9,7 @@ partial class MainForm
     private Button _analyzeButton = null!;
     private Button _downloadButton = null!;
     private Button _browseOutputButton = null!;
+    private Button _channelButton = null!;
     private Button _settingsButton = null!;
     private Button _historyButton = null!;
     private Button _aboutButton = null!;
@@ -70,9 +71,11 @@ partial class MainForm
         title.ForeColor = UiTheme.PrimaryDark;
         title.Location = new Point(0, 21);
 
+        _channelButton = UiTheme.CreatePrimaryButton("Tải theo kênh");
         _settingsButton = UiTheme.CreateSecondaryButton("⚙  Cài đặt");
         _historyButton = UiTheme.CreateSecondaryButton("Lịch sử");
         _aboutButton = UiTheme.CreateSecondaryButton("Giới thiệu");
+        _channelButton.Width = 148;
         foreach (var button in new[] { _settingsButton, _historyButton, _aboutButton })
         {
             button.Width = 108;
@@ -81,12 +84,13 @@ partial class MainForm
         var navigation = new FlowLayoutPanel
         {
             Dock = DockStyle.Right,
-            Width = 354,
+            Width = 520,
             Height = 72,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
             Padding = new Padding(0, 18, 0, 0)
         };
+        navigation.Controls.Add(_channelButton);
         navigation.Controls.Add(_historyButton);
         navigation.Controls.Add(_settingsButton);
         navigation.Controls.Add(_aboutButton);
@@ -105,7 +109,7 @@ partial class MainForm
             Padding = new Padding(18, 14, 18, 14)
         };
         panel.Paint += UiTheme.PaintRoundedPanel;
-        var label = UiTheme.CreateLabel("URL VIDEO BILIBILI", 8.5F, FontStyle.Bold);
+        var label = UiTheme.CreateLabel("URL VIDEO HOẶC KÊNH BILIBILI", 8.5F, FontStyle.Bold);
         label.ForeColor = UiTheme.MutedText;
         label.Dock = DockStyle.Top;
 
@@ -113,11 +117,11 @@ partial class MainForm
         {
             Dock = DockStyle.Fill,
             Font = new Font("Segoe UI", 10F),
-            PlaceholderText = "https://www.bilibili.com/video/BVxxxxxxxxxx/",
+            PlaceholderText = "URL video /BV... hoặc kênh space.bilibili.com/<UID>",
             BorderStyle = BorderStyle.FixedSingle,
             Margin = new Padding(0, 8, 8, 0)
         };
-        _analyzeButton = UiTheme.CreatePrimaryButton("PHÂN TÍCH VIDEO");
+        _analyzeButton = UiTheme.CreatePrimaryButton("PHÂN TÍCH / QUÉT");
         _analyzeButton.Dock = DockStyle.Fill;
         _analyzeButton.Margin = new Padding(12, 0, 0, 0);
 

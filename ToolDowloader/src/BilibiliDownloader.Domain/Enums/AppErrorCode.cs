@@ -3,6 +3,11 @@ namespace BilibiliDownloader.Domain.Enums;
 public enum AppErrorCode
 {
     InvalidUrl,
+    InvalidChannel,
+    ChannelNotFound,
+    ChannelNotAvailable,
+    RateLimited,
+    ChannelScanError,
     VideoNotFound,
     VideoNotAvailable,
     NetworkError,

@@ -8,11 +8,28 @@ using Microsoft.Extensions.Options;
 
 namespace BilibiliDownloader.Infrastructure.Bilibili;
 
+public sealed class BilibiliPublicSessionState
+{
+    internal SemaphoreSlim Gate { get; } = new(1, 1);
+    internal string? Cookie { get; set; }
+    internal DateTime ExpiresAtUtc { get; set; }
+
+    public void Invalidate()
+    {
+        Cookie = null;
+        ExpiresAtUtc = default;
+    }
+}
+
 public sealed class BilibiliClient(
     HttpClient httpClient,
     IOptions<BilibiliOptions> options,
-    ILogger<BilibiliClient> logger)
+    ILogger<BilibiliClient> logger,
+    BilibiliPublicSessionState? publicSessionState = null)
 {
+    private readonly BilibiliPublicSessionState _publicSessionState =
+        publicSessionState ?? new BilibiliPublicSessionState();
+
     public Task<JsonDocument> GetVideoViewAsync(string bvid, CancellationToken cancellationToken) =>
         GetJsonAsync($"x/web-interface/view?bvid={Uri.EscapeDataString(bvid)}", cancellationToken);
 
@@ -21,14 +38,74 @@ public sealed class BilibiliClient(
             $"x/player/playurl?bvid={Uri.EscapeDataString(bvid)}&cid={cid}&qn=127&fnval=4048&fourk=1",
             cancellationToken);
 
-    private async Task<JsonDocument> GetJsonAsync(string relativeUri, CancellationToken cancellationToken)
+    public async Task<JsonDocument> GetNavigationAsync(CancellationToken cancellationToken)
+    {
+        var cookie = await GetPublicSessionCookieAsync(cancellationToken).ConfigureAwait(false);
+        return await GetJsonAsync(
+            "x/web-interface/nav",
+            cancellationToken,
+            cookie: cookie).ConfigureAwait(false);
+    }
+
+    public async Task<JsonDocument> GetChannelCardAsync(long channelId, CancellationToken cancellationToken)
+    {
+        var cookie = await GetPublicSessionCookieAsync(cancellationToken).ConfigureAwait(false);
+        return await GetJsonAsync(
+            $"x/web-interface/card?mid={channelId.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
+            cancellationToken,
+            new Uri($"https://space.bilibili.com/{channelId}/video"),
+            cookie).ConfigureAwait(false);
+    }
+
+    public async Task<JsonDocument> GetChannelVideosAsync(
+        long channelId,
+        string signedQuery,
+        CancellationToken cancellationToken)
+    {
+        var cookie = await GetPublicSessionCookieAsync(cancellationToken).ConfigureAwait(false);
+        return await GetJsonAsync(
+            $"x/space/wbi/arc/search?{signedQuery}",
+            cancellationToken,
+            new Uri($"https://space.bilibili.com/{channelId}/video"),
+            cookie).ConfigureAwait(false);
+    }
+
+    public void InvalidatePublicSession()
+    {
+        _publicSessionState.Invalidate();
+    }
+
+    private async Task<JsonDocument> GetJsonAsync(
+        string relativeUri,
+        CancellationToken cancellationToken,
+        Uri? referrer = null,
+        string? cookie = null)
     {
         try
         {
-            using var response = await httpClient.GetAsync(
-                relativeUri,
+            using var request = new HttpRequestMessage(HttpMethod.Get, relativeUri);
+            if (referrer is not null)
+            {
+                request.Headers.Referrer = referrer;
+            }
+
+            if (!string.IsNullOrWhiteSpace(cookie))
+            {
+                request.Headers.TryAddWithoutValidation("Cookie", cookie);
+            }
+
+            using var response = await httpClient.SendAsync(
+                request,
                 HttpCompletionOption.ResponseHeadersRead,
                 cancellationToken).ConfigureAwait(false);
+
+            if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.PreconditionFailed)
+            {
+                InvalidatePublicSession();
+                throw new AppException(
+                    AppErrorCode.RateLimited,
+                    "Bilibili đang giới hạn request. Hãy chờ rồi thử lại.");
+            }
 
             if (response.StatusCode == HttpStatusCode.NotFound)
             {
@@ -65,6 +142,67 @@ public sealed class BilibiliClient(
             throw new AppException(AppErrorCode.VideoNotAvailable, "Bilibili trả về dữ liệu không hợp lệ.", exception);
         }
     }
+
+    private async Task<string> GetPublicSessionCookieAsync(CancellationToken cancellationToken)
+    {
+        if (_publicSessionState.Cookie is not null && DateTime.UtcNow < _publicSessionState.ExpiresAtUtc)
+        {
+            return _publicSessionState.Cookie;
+        }
+
+        await _publicSessionState.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_publicSessionState.Cookie is not null && DateTime.UtcNow < _publicSessionState.ExpiresAtUtc)
+            {
+                return _publicSessionState.Cookie;
+            }
+
+            using var document = await GetJsonAsync(
+                "x/frontend/finger/spi",
+                cancellationToken).ConfigureAwait(false);
+            var root = document.RootElement;
+            var code = root.TryGetProperty("code", out var codeElement) &&
+                       codeElement.TryGetInt32(out var result)
+                ? result
+                : -1;
+            if (code != 0 ||
+                !root.TryGetProperty("data", out var data) ||
+                !data.TryGetProperty("b_3", out var buvid3Element) ||
+                !data.TryGetProperty("b_4", out var buvid4Element))
+            {
+                throw new AppException(
+                    AppErrorCode.ChannelNotAvailable,
+                    "Bilibili không cung cấp phiên công khai để quét kênh.");
+            }
+
+            var buvid3 = buvid3Element.GetString();
+            var buvid4 = buvid4Element.GetString();
+            if (!IsSafeCookieValue(buvid3) || !IsSafeCookieValue(buvid4))
+            {
+                throw new AppException(
+                    AppErrorCode.ChannelNotAvailable,
+                    "Phiên công khai do Bilibili trả về không hợp lệ.");
+            }
+
+            var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+                .ToString(System.Globalization.CultureInfo.InvariantCulture);
+            _publicSessionState.Cookie = $"buvid3={buvid3}; buvid4={buvid4}; b_nut={timestamp}";
+            _publicSessionState.ExpiresAtUtc = DateTime.UtcNow.AddHours(6);
+            return _publicSessionState.Cookie;
+        }
+        finally
+        {
+            _publicSessionState.Gate.Release();
+        }
+    }
+
+    private static bool IsSafeCookieValue(string? value) =>
+        !string.IsNullOrWhiteSpace(value) &&
+        value.Length <= 256 &&
+        value.All(character =>
+            char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.' or '+' or '/' or '=');
+
 }
 
 internal sealed class LimitedReadStream(Stream inner, long maximumBytes) : Stream

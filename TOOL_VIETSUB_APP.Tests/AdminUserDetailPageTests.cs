@@ -137,7 +137,6 @@ public sealed class AdminUserDetailPageTests : IDisposable
         new(
             database,
             new EntitlementService(database),
-            protector,
             Options.Create(new CloudAccessOptions()));
 
     private static async Task CreateUserAsync(Guid userId, string email)

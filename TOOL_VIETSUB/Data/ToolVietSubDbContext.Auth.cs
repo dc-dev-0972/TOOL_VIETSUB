@@ -41,6 +41,8 @@ public partial class ToolVietSubDbContext
 
     public DbSet<CloudUsageLedger> CloudUsageLedger => Set<CloudUsageLedger>();
 
+    public DbSet<CloudTranslationJob> CloudTranslationJobs => Set<CloudTranslationJob>();
+
     public DbSet<FinancialCostRate> FinancialCostRates => Set<FinancialCostRate>();
 
     public DbSet<FinancialAdjustment> FinancialAdjustments => Set<FinancialAdjustment>();
@@ -381,6 +383,35 @@ public partial class ToolVietSubDbContext
                 .HasForeignKey(item => item.SubscriptionId)
                 .OnDelete(DeleteBehavior.Restrict)
                 .HasConstraintName("FK_cloud_usage_ledger_subscription");
+        });
+
+        modelBuilder.Entity<CloudTranslationJob>(entity =>
+        {
+            entity.Property(item => item.TranslationJobId)
+                .HasDefaultValueSql("(newsequentialid())", "DF_cloud_translation_jobs_id");
+            entity.Property(item => item.StatusCode)
+                .HasDefaultValue(CloudTranslationJobStatuses.Queued, "DF_cloud_translation_jobs_status");
+            entity.Property(item => item.ApiRequestCount)
+                .HasDefaultValue(0, "DF_cloud_translation_jobs_api_requests");
+            entity.Property(item => item.RetryRequestCount)
+                .HasDefaultValue(0, "DF_cloud_translation_jobs_retry_requests");
+            entity.Property(item => item.AttemptCount)
+                .HasDefaultValue(0, "DF_cloud_translation_jobs_attempts");
+            entity.Property(item => item.CreatedAtUtc)
+                .HasDefaultValueSql("(sysutcdatetime())", "DF_cloud_translation_jobs_created");
+            entity.Property(item => item.UpdatedAtUtc)
+                .HasDefaultValueSql("(sysutcdatetime())", "DF_cloud_translation_jobs_updated");
+            entity.Property(item => item.RowVersion).IsRowVersion().IsConcurrencyToken();
+            entity.HasOne(item => item.User)
+                .WithMany()
+                .HasForeignKey(item => item.UserId)
+                .OnDelete(DeleteBehavior.Restrict)
+                .HasConstraintName("FK_cloud_translation_jobs_user");
+            entity.HasOne(item => item.Reservation)
+                .WithMany()
+                .HasForeignKey(item => item.ReservationId)
+                .OnDelete(DeleteBehavior.Restrict)
+                .HasConstraintName("FK_cloud_translation_jobs_reservation");
         });
 
         modelBuilder.Entity<UsageRecord>(entity =>

@@ -242,7 +242,6 @@ public sealed class CloudCredentialAllocationIntegrationTests
             var service = new CloudAccessService(
                 database,
                 new EntitlementService(database),
-                protector,
                 Options.Create(new CloudAccessOptions()));
             var result = await service.AuthorizeAsync(
                 userId,

@@ -53,8 +53,11 @@
                 <a asp-page="/Admin/Users/Index" class="@(Context.Request.Path.StartsWithSegments("/Admin/Users") ? "is-active" : null)">
                     <span class="admin-nav-icon"><svg class="admin-icon"><use href="#admin-icon-users"></use></svg></span><span><strong>Người dùng</strong><small>Tài khoản, gói và mức dùng</small></span>
                 </a>
-                <a asp-page="/Admin/Cloud" class="@(Context.Request.Path.StartsWithSegments("/Admin/Cloud") || Context.Request.Path.StartsWithSegments("/Admin/CloudKeys") ? "is-active" : null)">
+                <a asp-page="/Admin/Cloud" class="@(Context.Request.Path.Equals("/Admin/Cloud", StringComparison.OrdinalIgnoreCase) || Context.Request.Path.StartsWithSegments("/Admin/CloudKeys") ? "is-active" : null)">
                     <span class="admin-nav-icon"><svg class="admin-icon"><use href="#admin-icon-cloud"></use></svg></span><span><strong>Cloud API</strong><small>Key, token và ledger</small></span>
+                </a>
+                <a asp-page="/Admin/CloudTranslations" class="@(Context.Request.Path.StartsWithSegments("/Admin/CloudTranslations") ? "is-active" : null)">
+                    <span class="admin-nav-icon"><svg class="admin-icon"><use href="#admin-icon-activity"></use></svg></span><span><strong>Tác vụ Cloud</strong><small>Proxy, token và lỗi Provider</small></span>
                 </a>
                 <a asp-page="/Admin/CloudGuide" class="@(Context.Request.Path.StartsWithSegments("/Admin/CloudGuide") ? "is-active" : null)">
                     <span class="admin-nav-icon"><svg class="admin-icon"><use href="#admin-icon-info"></use></svg></span><span><strong>Token &amp; API</strong><small>Cách tính và vận hành</small></span>
@@ -77,7 +80,7 @@
             </nav>
             <div class="admin-light-sidebar-note">
                 <span>LOCAL-FIRST</span>
-                <p>Nội dung video được xử lý tại máy người dùng. Server chỉ quản lý quyền và hạn mức.</p>
+                <p>Video được xử lý tại máy người dùng; dịch Cloud đi qua Server để bảo vệ key và kiểm soát usage.</p>
             </div>
         </aside>
         <div class="admin-light-main">

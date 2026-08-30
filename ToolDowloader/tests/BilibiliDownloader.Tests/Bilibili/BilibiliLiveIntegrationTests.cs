@@ -12,6 +12,51 @@ namespace BilibiliDownloader.Tests.Bilibili;
 public sealed class BilibiliLiveIntegrationTests
 {
     [Fact]
+    [Trait("Category", "LiveChannelIntegration")]
+    public async Task ChannelResolver_PublicChannel_ReturnsProfileAndFirstPage()
+    {
+        if (!string.Equals(
+                Environment.GetEnvironmentVariable("RUN_BILIBILI_CHANNEL_TESTS"),
+                "1",
+                StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var channelId = Environment.GetEnvironmentVariable("BILIBILI_TEST_CHANNEL_ID") ?? "2";
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Bilibili:ApiBaseUrl"] = "https://api.bilibili.com/",
+                ["Bilibili:RequestTimeoutSeconds"] = "30",
+                ["Bilibili:MaximumResponseBytes"] = "4194304"
+            })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddBilibiliDownloaderInfrastructure(configuration);
+        await using var provider = services.BuildServiceProvider();
+        var parser = provider.GetRequiredService<IBilibiliChannelUrlParser>();
+        var resolver = provider.GetRequiredService<IBilibiliChannelResolver>();
+        var parsed = parser.Parse(channelId);
+
+        Assert.True(parsed.IsValid, parsed.Error);
+        var channel = await resolver.ResolveChannelAsync(parsed, CancellationToken.None);
+        var page = await resolver.GetVideosPageAsync(channel.ChannelId, 1, 2, CancellationToken.None);
+
+        Assert.Equal(parsed.ChannelId, channel.ChannelId);
+        Assert.NotEmpty(channel.DisplayName);
+        Assert.True(page.TotalItems >= page.Items.Count);
+        Assert.All(page.Items, video => Assert.StartsWith("BV", video.Bvid, StringComparison.Ordinal));
+        if (page.Items.Count > 0)
+        {
+            var parts = await resolver.GetVideoPartsAsync(page.Items[0].Bvid, CancellationToken.None);
+            Assert.NotEmpty(parts);
+            Assert.Equal(1, parts[0].PageNumber);
+        }
+    }
+
+    [Fact]
     [Trait("Category", "LiveIntegration")]
     public async Task AnalyzeAsync_PublicVideo_ReturnsMetadataAndStreams()
     {

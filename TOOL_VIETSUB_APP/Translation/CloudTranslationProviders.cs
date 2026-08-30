@@ -5,9 +5,15 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+#if !TOOL_VIETSUB_SERVER
 using TOOL_VIETSUB_APP.Core;
+#endif
 
+#if TOOL_VIETSUB_SERVER
+namespace TOOL_VIETSUB.Cloud.Translation;
+#else
 namespace TOOL_VIETSUB_APP.Translation;
+#endif
 
 public abstract partial class CloudTranslationProviderBase : ITranslationProvider
 {
@@ -56,7 +62,9 @@ public abstract partial class CloudTranslationProviderBase : ITranslationProvide
                     });
             }
             catch (TranslationProviderException exception) when (
-                exception.Retryable && attempt < maximumAttempts)
+                exception.Retryable
+                && IsSafeToRetry(exception)
+                && attempt < maximumAttempts)
             {
                 var delay = exception.RetryAfter
                     ?? TimeSpan.FromMilliseconds(400 * attempt * attempt);
@@ -91,6 +99,15 @@ public abstract partial class CloudTranslationProviderBase : ITranslationProvide
     protected virtual TranslationUsage ExtractUsage(string responseJson) => TranslationUsage.Empty;
 
     protected static JsonSerializerOptions SerializerOptions => JsonOptions;
+
+    private static bool IsSafeToRetry(TranslationProviderException exception)
+    {
+#if TOOL_VIETSUB_SERVER
+        return exception.Code is not ("TRANSLATION_PROVIDER_TIMEOUT" or "TRANSLATION_NETWORK_ERROR");
+#else
+        return true;
+#endif
+    }
 
     protected static TranslationUsage ParseOpenAiResponsesUsage(string responseJson)
     {

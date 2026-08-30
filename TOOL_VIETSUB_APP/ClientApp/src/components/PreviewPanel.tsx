@@ -32,7 +32,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react'
-import { formatBytes } from '../lib/format'
+import { formatBytes, formatClock } from '../lib/format'
 import {
   maximumPreviewDimension,
   minimumPreviewDimension,
@@ -110,7 +110,7 @@ type RemovalResizeEdges = {
   bottom: boolean
 }
 
-const previewInset = 32
+const previewInset = 24
 const minimumRemovalRegionWidth = 0.05
 const minimumRemovalRegionHeight = 0.04
 
@@ -216,6 +216,7 @@ export function PreviewPanel({
   const [removalDropTargetActive, setRemovalDropTargetActive] = useState(false)
   const [pendingRemovalRegionId, setPendingRemovalRegionId] = useState<string | null>(null)
   const [draftSubtitleStyle, setDraftSubtitleStyle] = useState(subtitleStyle)
+  const isRemovalEditing = subtitleRemoval.enabled && tool === 'scan'
   const dragDepth = useRef(0)
   const stageRef = useRef<HTMLDivElement>(null)
   const playerRef = useRef<HTMLVideoElement>(null)
@@ -549,7 +550,7 @@ export function PreviewPanel({
   const sourceHeight = Math.max(1, mediaSize?.height ?? video?.height ?? 9)
   const hasMeasuredStage = stageSize.width > 0 && stageSize.height > 0
   const availableWidth = Math.max(1, stageSize.width - previewInset)
-  const removalActionSpace = subtitleRemoval.enabled ? 54 : 0
+  const removalActionSpace = isRemovalEditing ? 54 : 0
   const availableHeight = Math.max(1, stageSize.height - previewInset - removalActionSpace)
   const fitScale = Math.min(availableWidth / sourceWidth, availableHeight / sourceHeight)
   const fillScale = Math.max(stageSize.width / sourceWidth, stageSize.height / sourceHeight)
@@ -575,6 +576,15 @@ export function PreviewPanel({
   const canvasStyle = hasMeasuredStage
     ? { width: `${canvasSize.width}px`, height: `${canvasSize.height}px` }
     : undefined
+  const viewModeLabel = viewMode === 'fit'
+    ? 'Vừa khung'
+    : viewMode === 'fill'
+      ? 'Lấp đầy'
+      : viewMode === 'custom'
+        ? 'Tùy chỉnh'
+        : 'Kích thước thật'
+  const previewTimeLabel = formatClock(currentTime, true)
+  const previewDurationLabel = formatClock(video?.durationSeconds ?? 0, true)
 
   useEffect(() => {
     const stage = stageRef.current
@@ -626,7 +636,7 @@ export function PreviewPanel({
     event: ReactPointerEvent<HTMLElement>,
     region: SubtitleRemovalRegion,
   ) => {
-    if (!subtitleRemoval.enabled) return
+    if (!isRemovalEditing) return
     event.preventDefault()
     event.stopPropagation()
     event.currentTarget.setPointerCapture(event.pointerId)
@@ -979,7 +989,7 @@ export function PreviewPanel({
           >
             <span className="source-pill__text">
               {subtitleRemoval.enabled
-                ? `Xóa sub · ${subtitleRemoval.mode === 'blur' ? 'Làm mờ' : 'Nền tối'}`
+                ? `Xóa sub · ${subtitleRemoval.mode === 'blur' ? 'Làm mờ' : 'Che mềm'}`
                 : subtitleText.trim() ? 'Sub gốc chưa xóa' : 'Original'}
             </span>
           </span>
@@ -1017,7 +1027,7 @@ export function PreviewPanel({
                   <span>Trạng thái sub gốc</span>
                   <strong>
                     {subtitleRemoval.enabled
-                      ? `Đã xóa · ${subtitleRemoval.mode === 'blur' ? 'Làm mờ' : 'Nền tối'}`
+                      ? `Đã xóa · ${subtitleRemoval.mode === 'blur' ? 'Làm mờ' : 'Che mềm'}`
                       : subtitleText.trim() ? 'Chưa xóa' : 'Original'}
                   </strong>
                 </div>
@@ -1221,11 +1231,13 @@ export function PreviewPanel({
           ].map(({ id, label, Icon }) => (
             <IconButton
               key={id}
-              label={label}
+              label={id === 'scan' && isRemovalEditing ? 'Xem preview kết quả' : label}
               size="small"
               className={`editing-tool editing-tool--${id}`}
               active={tool === id}
-              onClick={() => setTool(id)}
+              onClick={() => setTool((currentTool) => (
+                id === 'scan' && currentTool === 'scan' ? 'pointer' : id
+              ))}
             >
               <Icon size={16} />
             </IconButton>
@@ -1253,9 +1265,41 @@ export function PreviewPanel({
 
       <div
         ref={stageRef}
-        className={`preview-stage preview-stage--${viewMode} ${video?.playbackUrl ? 'has-player' : ''}`}
+        className={`preview-stage preview-stage--${viewMode} ${video?.playbackUrl ? 'has-player' : ''} ${isRemovalEditing ? 'is-removal-editing' : 'is-clean-preview'}`}
         aria-label={video ? `Khung xem trước: ${viewMode === 'fit' ? 'vừa khung' : viewMode === 'fill' ? 'lấp đầy' : viewMode === 'custom' ? 'kích thước tùy chỉnh' : 'kích thước thật'}` : undefined}
       >
+        {video?.playbackUrl ? (
+          <>
+            <div className={`preview-mode-indicator ${isRemovalEditing ? 'is-editing' : ''}`} role="status">
+              <span className="preview-mode-indicator__icon" aria-hidden="true">
+                {isRemovalEditing ? <ScanLine size={14} /> : <Eye size={14} />}
+              </span>
+              <span className="preview-mode-indicator__copy">
+                <strong>{isRemovalEditing ? 'Chỉnh sửa vùng xóa' : 'Preview kết quả'}</strong>
+                <small>{isRemovalEditing ? 'Overlay chỉ dùng để chỉnh sửa' : 'Hiển thị như bản xuất'}</small>
+              </span>
+              {subtitleRemoval.enabled ? (
+                <button
+                  type="button"
+                  className="preview-mode-indicator__toggle"
+                  onClick={() => setTool(isRemovalEditing ? 'pointer' : 'scan')}
+                  aria-label={isRemovalEditing ? 'Hoàn tất chỉnh sửa vùng xóa' : 'Chỉnh sửa vùng xóa'}
+                >
+                  <span className="preview-mode-indicator__toggle-label">
+                    {isRemovalEditing ? 'Xong' : 'Sửa'}
+                  </span>
+                </button>
+              ) : null}
+            </div>
+            <div className="preview-stage-meta" role="status" aria-live="polite">
+              <time dateTime={`PT${Math.max(0, currentTime).toFixed(2)}S`}>
+                {previewTimeLabel} / {previewDurationLabel}
+              </time>
+              <span className="preview-stage-meta__playback">{playing ? 'Đang phát' : 'Tạm dừng'}</span>
+              <span className="preview-stage-meta__view">{viewModeLabel}</span>
+            </div>
+          </>
+        ) : null}
         {video ? (
           video.playbackUrl ? (
             <div className="preview-canvas" style={canvasStyle}>
@@ -1341,27 +1385,33 @@ export function PreviewPanel({
                 {subtitleRemoval.enabled ? draftRemovalRegions.map((region, index) => (
                   <div
                     key={region.id}
-                    className={`subtitle-removal-region subtitle-removal-region--${subtitleRemoval.mode} ${activeRemovalRegionId === region.id ? 'is-active' : ''}`}
+                    className={`subtitle-removal-region subtitle-removal-region--${subtitleRemoval.mode} ${isRemovalEditing ? 'is-editing' : ''} ${region.y > 0.18 ? 'is-label-above' : 'is-label-below'} ${region.x > 0.65 ? 'is-right-edge' : ''} ${activeRemovalRegionId === region.id ? 'is-active' : ''}`}
                     style={{
                       left: `${region.x * 100}%`,
                       top: `${region.y * 100}%`,
                       width: `${region.width * 100}%`,
                       height: `${region.height * 100}%`,
                     } as CSSProperties}
-                    role="slider"
-                    tabIndex={0}
-                    aria-label="Vùng xóa phụ đề Trung. Dùng phím mũi tên để di chuyển, Alt cộng phím mũi tên để đổi kích thước."
+                    role={isRemovalEditing ? 'slider' : undefined}
+                    tabIndex={isRemovalEditing ? 0 : -1}
+                    aria-label={isRemovalEditing
+                      ? 'Vùng xóa phụ đề Trung. Dùng phím mũi tên để di chuyển, Alt cộng phím mũi tên để đổi kích thước.'
+                      : undefined}
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-valuenow={Math.round(region.y * 100)}
                     aria-valuetext={`X ${Math.round(region.x * 100)}%, Y ${Math.round(region.y * 100)}%, rộng ${Math.round(region.width * 100)}%, cao ${Math.round(region.height * 100)}%`}
-                    onFocus={() => setActiveRemovalRegionId(region.id)}
+                    onFocus={() => {
+                      if (isRemovalEditing) setActiveRemovalRegionId(region.id)
+                    }}
                     onPointerEnter={() => {
+                      if (!isRemovalEditing) return
                       clearRemovalHoverExit()
                       setHoveredRemovalRegionId(region.id)
                       setActiveRemovalRegionId(region.id)
                     }}
                     onPointerLeave={(event) => {
+                      if (!isRemovalEditing) return
                       event.currentTarget.style.cursor = 'move'
                       scheduleRemovalHoverExit()
                     }}
@@ -1371,12 +1421,12 @@ export function PreviewPanel({
                     onPointerUp={finishRemovalInteraction}
                     onPointerCancel={finishRemovalInteraction}
                   >
-                    <span>Vùng che {index + 1}</span>
+                    <span title={`Vùng che ${index + 1}`}>Vùng che {index + 1}</span>
                   </div>
                 )) : null}
                 {vietnameseSubtitlesEnabled && subtitleText.trim() ? (
                   <div
-                    className={`preview-vietnamese-subtitle ${subtitleRemoval.enabled ? '' : 'is-source-visible'} ${subtitleInteraction.current ? 'is-dragging' : ''}`}
+                    className={`preview-vietnamese-subtitle ${subtitleRemoval.enabled ? '' : 'is-source-visible'} ${isRemovalEditing ? 'is-removal-editing' : 'is-clean-preview'} ${subtitleInteraction.current ? 'is-dragging' : ''}`}
                     style={subtitleStyleValue}
                     role="group"
                     tabIndex={0}
@@ -1405,7 +1455,7 @@ export function PreviewPanel({
                   {playing ? <Pause size={22} fill="currentColor" /> : <Play size={24} fill="currentColor" />}
                 </button>
                 </div>
-                {subtitleRemoval.enabled ? (
+                {isRemovalEditing ? (
                   <div
                     className={`subtitle-removal-actions ${hoveredRemovalRegion || removalDropTargetActive ? 'is-visible' : ''} ${removalDropTargetActive ? 'is-drop-target' : ''}`}
                     onPointerEnter={clearRemovalHoverExit}

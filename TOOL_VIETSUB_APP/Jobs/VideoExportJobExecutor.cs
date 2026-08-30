@@ -398,12 +398,40 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
         ValidateRemovalSettings(settings, removalRegions);
         if (string.Equals(settings.OriginalSubtitleRemovalMode, "cover", StringComparison.OrdinalIgnoreCase))
         {
-            var drawBoxes = removalRegions.Select(region =>
-                $"drawbox=x=iw*{Format(region.X)}:y=ih*{Format(region.Y)}:w=iw*{Format(region.Width)}:h=ih*{Format(region.Height)}:color=black@0.82:t=fill");
-            var cleanVideo = $"{transformPrefix}{videoInput}{string.Join(',', drawBoxes)}";
+            var coveredVideo = new StringBuilder(transformPrefix);
+            var coverCurrentVideo = videoInput;
+            for (var index = 0; index < removalRegions.Count; index++)
+            {
+                var region = removalRegions[index];
+                var x = Format(region.X);
+                var y = Format(region.Y);
+                var width = Format(region.Width);
+                var height = Format(region.Height);
+                var isLast = index == removalRegions.Count - 1;
+                var nextVideo = isLast
+                    ? includeVietnameseSubtitles ? "[clean_video]" : "[video]"
+                    : $"[clean_video_{index}]";
+
+                coveredVideo.Append(coverCurrentVideo)
+                    .Append($"split=2[video_base_{index}][cover_source_{index}];")
+                    .Append($"[cover_source_{index}]crop=w=iw*{width}:h=ih*{height}:x=iw*{x}:y=ih*{y},")
+                    .Append("boxblur=luma_radius=min(24\\,min(h\\,w)/8):luma_power=3,")
+                    .Append("drawbox=color=black@0.14:t=fill[covered_region_")
+                    .Append(index)
+                    .Append("];")
+                    .Append($"[video_base_{index}][covered_region_{index}]overlay=x=main_w*{x}:y=main_h*{y}")
+                    .Append(nextVideo);
+                if (!isLast)
+                {
+                    coveredVideo.Append(';');
+                }
+                coverCurrentVideo = nextVideo;
+            }
+
+            var cleanVideo = coveredVideo.ToString();
             return includeVietnameseSubtitles
-                ? $"{cleanVideo}[clean_video];[clean_video]{subtitleFilter}[video]"
-                : $"{cleanVideo}[video]";
+                ? $"{cleanVideo};[clean_video]{subtitleFilter}[video]"
+                : cleanVideo;
         }
 
         var blurredVideo = new StringBuilder(transformPrefix);
@@ -423,7 +451,7 @@ public sealed class VideoExportJobExecutor : ILocalJobExecutor
                 .Append($"split=2[video_base_{index}][blur_source_{index}];")
                 .Append($"[blur_source_{index}]crop=w=iw*{width}:h=ih*{height}:x=iw*{x}:y=ih*{y},")
                 .Append("boxblur=luma_radius=min(20\\,min(h\\,w)/10):luma_power=3,")
-                .Append($"drawbox=color=black@0.22:t=fill[blurred_region_{index}];")
+                .Append($"drawbox=color=black@0.12:t=fill[blurred_region_{index}];")
                 .Append($"[video_base_{index}][blurred_region_{index}]overlay=x=main_w*{x}:y=main_h*{y}")
                 .Append(nextVideo);
             if (!isLast)

@@ -198,50 +198,74 @@ public sealed record QuotaReservationApiResponse(
     decimal? RemainingMinutes,
     bool Duplicate);
 
-public sealed record AuthorizeCloudAccessApiRequest(
+public sealed record CloudTranslationCreateApiRequest(
     Guid RequestId,
     Guid? ProjectId,
     Guid? LocalJobId,
-    string OperationCode,
+    string ProviderCode,
+    string ModelId,
+    string ProjectName,
+    string SourceLanguage,
+    string TargetLanguage,
+    string ProjectSummary,
+    string CharacterInstructions,
+    string StyleInstructions,
+    string ChapterContext,
+    string Pass,
+    IReadOnlyList<CloudTranslationGlossaryEntryApiRequest> Glossary,
+    IReadOnlyList<CloudTranslationMemoryEntryApiRequest> TranslationMemory,
+    IReadOnlyList<CloudTranslationCueApiRequest> Cues);
+
+public sealed record CloudTranslationGlossaryEntryApiRequest(
+    string SourceText,
+    string TargetText,
+    string? Note);
+
+public sealed record CloudTranslationMemoryEntryApiRequest(
+    string SourceText,
+    string TranslatedText,
+    DateTime UpdatedAtUtc);
+
+public sealed record CloudTranslationCueApiRequest(
+    Guid CueId,
+    long StartMilliseconds,
+    long EndMilliseconds,
+    string Speaker,
+    string OriginalText,
+    bool IsTarget,
+    int SuggestedMaximumCharacters,
+    string? CandidateTranslation);
+
+public sealed record CloudTranslationJobApiResponse(
+    Guid TranslationJobId,
+    Guid RequestId,
+    string Status,
     string ProviderCode,
     string ModelId,
     long EstimatedInputTokens,
-    long EstimatedOutputTokens);
-
-public sealed record CommitCloudUsageApiRequest(
-    long InputTokens,
-    long OutputTokens,
-    long CachedInputTokens,
+    long EstimatedOutputTokens,
+    long? ActualInputTokens,
+    long? ActualOutputTokens,
+    long? CachedInputTokens,
     int ApiRequests,
     int RetryRequests,
-    string? ProviderRequestId);
-
-public sealed record CloudAuthorizationApiResponse(
-    Guid ReservationId,
-    string Status,
-    string ProviderCode,
-    string ModelId,
-    string UnitCode,
-    long ReservedUnits,
-    DateTime ExpiresAtUtc,
-    long MonthlyLimit,
-    long UsedUnits,
-    long HeldUnits,
-    long RemainingUnits,
-    bool Duplicate,
-    string ApiKey);
-
-public sealed record CloudReservationApiResponse(
-    Guid ReservationId,
-    string Status,
-    string ProviderCode,
-    string ModelId,
-    string UnitCode,
-    long ReservedUnits,
-    long? CommittedUnits,
-    DateTime ExpiresAtUtc,
-    long RemainingUnits,
+    string? UsageSource,
+    long RemainingTokens,
+    DateTime CreatedAtUtc,
+    DateTime? StartedAtUtc,
+    DateTime? CompletedAtUtc,
+    string? ErrorCode,
+    string? ErrorMessage,
+    IReadOnlyList<CloudTranslationItemApiResponse>? Items,
     bool Duplicate);
+
+public sealed record CloudTranslationItemApiResponse(
+    Guid CueId,
+    string TranslatedText,
+    double Confidence,
+    IReadOnlyList<string> Warnings,
+    bool WasReviewed,
+    bool WasAutoRepaired);
 
 public sealed record CloudQuotaBalanceApiResponse(
     string UnitCode,

@@ -59,7 +59,7 @@ public sealed class VideoExportIntegrationTests : IDisposable
 
         Assert.Contains("crop=w=iw*0.84:h=ih*0.14:x=iw*0.08:y=ih*0.72", filter);
         Assert.Contains("boxblur=luma_radius=min(20\\,min(h\\,w)/10):luma_power=3", filter);
-        Assert.Contains("drawbox=color=black@0.22:t=fill", filter);
+        Assert.Contains("drawbox=color=black@0.12:t=fill", filter);
         Assert.Contains("overlay=x=main_w*0.08:y=main_h*0.72", filter);
         Assert.Contains("subtitles=filename='C\\:/temp/viet.ass'", filter);
         Assert.DoesNotContain("force_style", filter);
@@ -107,7 +107,7 @@ public sealed class VideoExportIntegrationTests : IDisposable
     }
 
     [Fact]
-    public void BuildVideoFilter_CoverModeDrawsEveryConfiguredRemovalRegion()
+    public void BuildVideoFilter_CoverModeSoftensEveryConfiguredRemovalRegion()
     {
         var settings = new ProjectSettings
         {
@@ -136,9 +136,12 @@ public sealed class VideoExportIntegrationTests : IDisposable
 
         var filter = VideoExportJobExecutor.BuildVideoFilter(settings, @"C:\temp\viet.ass");
 
-        Assert.Contains("drawbox=x=iw*0.05:y=ih*0.7:w=iw*0.9:h=ih*0.16", filter);
-        Assert.Contains("drawbox=x=iw*0.08:y=ih*0.08:w=iw*0.3:h=ih*0.1", filter);
-        Assert.Equal(2, filter.Split("drawbox=", StringSplitOptions.None).Length - 1);
+        Assert.Contains("crop=w=iw*0.9:h=ih*0.16:x=iw*0.05:y=ih*0.7", filter);
+        Assert.Contains("crop=w=iw*0.3:h=ih*0.1:x=iw*0.08:y=ih*0.08", filter);
+        Assert.Contains("boxblur=luma_radius=min(24\\,min(h\\,w)/8):luma_power=3", filter);
+        Assert.Contains("drawbox=color=black@0.14:t=fill", filter);
+        Assert.Equal(2, filter.Split("boxblur=", StringSplitOptions.None).Length - 1);
+        Assert.Equal(2, filter.Split("overlay=", StringSplitOptions.None).Length - 1);
         Assert.EndsWith("[video]", filter);
     }
 
@@ -234,7 +237,7 @@ public sealed class VideoExportIntegrationTests : IDisposable
     }
 
     [Fact]
-    public void BuildVideoFilter_CoverModeUsesDarkBoxAndRejectsOutOfBoundsRegion()
+    public void BuildVideoFilter_CoverModeUsesSoftTransparentMaskAndRejectsOutOfBoundsRegion()
     {
         var settings = new ProjectSettings
         {
@@ -247,7 +250,9 @@ public sealed class VideoExportIntegrationTests : IDisposable
         };
 
         var filter = VideoExportJobExecutor.BuildVideoFilter(settings, @"C:\temp\viet.ass");
-        Assert.Contains("drawbox=x=iw*0.05:y=ih*0.7:w=iw*0.9:h=ih*0.16:color=black@0.82:t=fill", filter);
+        Assert.Contains("crop=w=iw*0.9:h=ih*0.16:x=iw*0.05:y=ih*0.7", filter);
+        Assert.Contains("boxblur=luma_radius=min(24\\,min(h\\,w)/8):luma_power=3", filter);
+        Assert.Contains("drawbox=color=black@0.14:t=fill", filter);
 
         settings.OriginalSubtitleRegionWidth = 0.97;
         var exception = Assert.Throws<LocalJobException>(() =>
@@ -315,7 +320,8 @@ public sealed class VideoExportIntegrationTests : IDisposable
 
         var filter = VideoExportJobExecutor.BuildVideoFilter(settings, @"C:\temp\viet.ass");
 
-        Assert.Contains("drawbox=x=iw*0.05:y=ih*0.7:w=iw*0.9:h=ih*0.16", filter);
+        Assert.Contains("crop=w=iw*0.9:h=ih*0.16:x=iw*0.05:y=ih*0.7", filter);
+        Assert.Contains("drawbox=color=black@0.14:t=fill", filter);
         Assert.DoesNotContain("subtitles=", filter);
         Assert.EndsWith("[video]", filter);
     }

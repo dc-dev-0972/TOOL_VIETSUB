@@ -231,7 +231,6 @@ export type TranslationSettingsInfo = {
   qualityMode: 'fast' | 'balanced' | 'high'
   reviewEnabled: boolean
   fallbackToLocal: boolean
-  apiKeyConfigured: boolean
   projectContext: string
   characterInstructions: string
   styleInstructions: string

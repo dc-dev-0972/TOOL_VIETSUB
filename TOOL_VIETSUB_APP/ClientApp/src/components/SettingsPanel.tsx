@@ -55,11 +55,7 @@ type SettingsPanelProps = {
     ocrLanguageCode: string,
     ocrProcessingProfile: string,
   ) => void
-  onTranslationSettingsChange: (
-    settings: TranslationSettingsInfo,
-    apiKey?: string,
-    clearApiKey?: boolean,
-  ) => void
+  onTranslationSettingsChange: (settings: TranslationSettingsInfo) => void
   onSubtitleRemovalChange: (settings: SubtitleRemovalSettings) => void
   onSubtitleStyleChange: (style: SubtitleStyleSettings) => void
   onPrepareAudio: () => void
@@ -347,7 +343,7 @@ export function SettingsPanel({
             })}
           >
             <option value="blur">Làm mờ vùng phụ đề · Khuyến nghị</option>
-            <option value="cover">Nền tối bán trong suốt</option>
+            <option value="cover">Che mềm hòa trộn · Tự nhiên</option>
           </SelectField>
 
           <div className="subtitle-removal-summary">

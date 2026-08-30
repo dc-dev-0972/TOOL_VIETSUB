@@ -4,52 +4,50 @@ namespace TOOL_VIETSUB_APP.Usage;
 
 public interface IDesktopCloudAccessGateway
 {
-    Task<CloudAuthorizationApiResponse> AuthorizeAsync(
-        AuthorizeCloudAccessApiRequest request,
+    Task<CloudTranslationJobApiResponse> CreateTranslationAsync(
+        CloudTranslationCreateApiRequest request,
         CancellationToken cancellationToken);
 
-    Task<CloudReservationApiResponse> CommitAsync(
-        Guid reservationId,
-        CommitCloudUsageApiRequest request,
+    Task<CloudTranslationJobApiResponse> GetTranslationAsync(
+        Guid translationJobId,
         CancellationToken cancellationToken);
 
-    Task<CloudReservationApiResponse> ReleaseAsync(
-        Guid reservationId,
+    Task<CloudTranslationJobApiResponse> GetTranslationByRequestAsync(
+        Guid requestId,
         CancellationToken cancellationToken);
 
-    Task<CloudReservationApiResponse> GetStatusAsync(
-        Guid reservationId,
+    Task<CloudTranslationJobApiResponse> CancelTranslationAsync(
+        Guid translationJobId,
         CancellationToken cancellationToken);
 }
 
 public sealed class DesktopCloudAccessGateway(AuthSessionManager auth) : IDesktopCloudAccessGateway
 {
-    public Task<CloudAuthorizationApiResponse> AuthorizeAsync(
-        AuthorizeCloudAccessApiRequest request,
+    public Task<CloudTranslationJobApiResponse> CreateTranslationAsync(
+        CloudTranslationCreateApiRequest request,
         CancellationToken cancellationToken) =>
         auth.ExecuteAuthenticatedAsync(
-            (api, token) => api.AuthorizeCloudAccessAsync(request, token),
+            (api, token) => api.CreateCloudTranslationAsync(request, token),
             cancellationToken);
 
-    public Task<CloudReservationApiResponse> CommitAsync(
-        Guid reservationId,
-        CommitCloudUsageApiRequest request,
+    public Task<CloudTranslationJobApiResponse> GetTranslationAsync(
+        Guid translationJobId,
         CancellationToken cancellationToken) =>
         auth.ExecuteAuthenticatedAsync(
-            (api, token) => api.CommitCloudUsageAsync(reservationId, request, token),
+            (api, token) => api.GetCloudTranslationAsync(translationJobId, token),
             cancellationToken);
 
-    public Task<CloudReservationApiResponse> ReleaseAsync(
-        Guid reservationId,
+    public Task<CloudTranslationJobApiResponse> GetTranslationByRequestAsync(
+        Guid requestId,
         CancellationToken cancellationToken) =>
         auth.ExecuteAuthenticatedAsync(
-            (api, token) => api.ReleaseCloudUsageAsync(reservationId, token),
+            (api, token) => api.GetCloudTranslationByRequestAsync(requestId, token),
             cancellationToken);
 
-    public Task<CloudReservationApiResponse> GetStatusAsync(
-        Guid reservationId,
+    public Task<CloudTranslationJobApiResponse> CancelTranslationAsync(
+        Guid translationJobId,
         CancellationToken cancellationToken) =>
         auth.ExecuteAuthenticatedAsync(
-            (api, token) => api.GetCloudReservationAsync(reservationId, token),
+            (api, token) => api.CancelCloudTranslationAsync(translationJobId, token),
             cancellationToken);
 }

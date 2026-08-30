@@ -12,6 +12,7 @@ namespace BilibiliDownloader.WinForms.Forms;
 public partial class MainForm : Form
 {
     private readonly IBilibiliService _bilibiliService;
+    private readonly IBilibiliChannelUrlParser _channelUrlParser;
     private readonly IDownloadManager _downloadManager;
     private readonly ISettingsService _settingsService;
     private readonly IFFmpegProvisioningService _ffmpegProvisioningService;
@@ -28,6 +29,7 @@ public partial class MainForm : Form
 
     public MainForm(
         IBilibiliService bilibiliService,
+        IBilibiliChannelUrlParser channelUrlParser,
         IDownloadManager downloadManager,
         ISettingsService settingsService,
         IFFmpegProvisioningService ffmpegProvisioningService,
@@ -38,6 +40,7 @@ public partial class MainForm : Form
         ILogger<MainForm> logger)
     {
         _bilibiliService = bilibiliService;
+        _channelUrlParser = channelUrlParser;
         _downloadManager = downloadManager;
         _settingsService = settingsService;
         _ffmpegProvisioningService = ffmpegProvisioningService;
@@ -88,6 +91,8 @@ public partial class MainForm : Form
         _urlTextBox.KeyDown += UrlTextBoxKeyDown;
         _downloadButton.Click += DownloadButtonClick;
         _browseOutputButton.Click += BrowseOutputButtonClick;
+        _channelButton.Click += async (_, _) =>
+            await OpenChannelDownloadsAsync().ConfigureAwait(true);
         _settingsButton.Click += async (_, _) => await OpenSettingsAsync().ConfigureAwait(true);
         _historyButton.Click += async (_, _) => await _windowService.ShowHistoryAsync(this).ConfigureAwait(true);
         _aboutButton.Click += (_, _) => _windowService.ShowAbout(this);
@@ -116,6 +121,16 @@ public partial class MainForm : Form
 
     private async Task AnalyzeAsync()
     {
+        var channelInput = _channelUrlParser.Parse(_urlTextBox.Text);
+        if (channelInput.IsValid)
+        {
+            _statusLabel.Text = "Đang mở trình quét kênh...";
+            await OpenChannelDownloadsAsync(
+                channelInput.CanonicalUrl ?? _urlTextBox.Text,
+                scanImmediately: true).ConfigureAwait(true);
+            return;
+        }
+
         _analyzeCancellation?.Dispose();
         _analyzeCancellation = new CancellationTokenSource();
         SetAnalyzeBusy(true);
@@ -234,6 +249,26 @@ public partial class MainForm : Form
         _outputFolderTextBox.Text = settings.DownloadFolder;
     }
 
+    private async Task OpenChannelDownloadsAsync(
+        string? channelInput = null,
+        bool scanImmediately = false)
+    {
+        try
+        {
+            await _windowService.ShowChannelDownloadsAsync(
+                this,
+                channelInput,
+                scanImmediately).ConfigureAwait(true);
+            _statusLabel.Text = "Đã đóng trình tải theo kênh";
+        }
+        catch (Exception exception)
+        {
+            _logger.LogError(exception, "Unable to open channel downloads");
+            ErrorDialog.Show(this, exception, "Không thể mở trình tải theo kênh.");
+            _statusLabel.Text = "Không thể mở trình tải theo kênh";
+        }
+    }
+
     private void DownloadManagerJobChanged(object? sender, DownloadJobSnapshot snapshot)
     {
         if (IsDisposed || !IsHandleCreated)
@@ -285,7 +320,7 @@ public partial class MainForm : Form
     private void SetAnalyzeBusy(bool busy)
     {
         _isAnalyzing = busy;
-        _analyzeButton.Text = busy ? "HỦY PHÂN TÍCH" : "PHÂN TÍCH VIDEO";
+        _analyzeButton.Text = busy ? "HỦY PHÂN TÍCH" : "PHÂN TÍCH / QUÉT";
         _urlTextBox.Enabled = !busy;
         _downloadButton.Enabled = !busy;
         _statusLabel.Text = busy ? "Đang phân tích video..." : _statusLabel.Text;

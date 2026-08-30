@@ -4,6 +4,27 @@ Local Windows desktop application for analyzing and downloading Bilibili videos 
 
 The application does not bypass DRM, CAPTCHA, paywalls, authentication, regional restrictions, or other access controls.
 
+## Channel downloads
+
+Use **Tải theo kênh** to scan a public Bilibili space URL such as
+`https://space.bilibili.com/<UID>/video`, or enter the numeric UID directly. The scanner:
+
+- automatically routes a channel URL pasted into the main **URL video hoặc kênh** field;
+- walks every public archive page and expands every multipart video;
+- stores a local catalog keyed by channel, BVID, and page number;
+- supports full, incremental, and repair scans without duplicating catalog items;
+- provides separate **Tải toàn bộ kênh** and **Tải video đã chọn** actions;
+- lets the user filter and select individual videos or parts to download;
+- skips completed files by default and persists download plans across restarts.
+
+Channel requests are deliberately rate limited. Bilibili may temporarily reject automated metadata requests;
+when that happens the application retries with bounded exponential backoff and then asks the user to wait.
+The application initializes Bilibili's anonymous public fingerprint session in memory for WBI archive requests.
+It does not read, request, or persist login cookies. Only public content returned without authentication is supported.
+
+Downloaded channel media is placed under `<selected folder>/<channel name> [UID]`. The local SQLite catalog,
+scan checkpoints, and durable plan state live in `%LocalAppData%\BilibiliDownloader\Data\bilibili-downloader.db`.
+
 ## Development
 
 Requirements: Windows and the .NET 9 SDK. FFmpeg is discovered automatically and, when absent,

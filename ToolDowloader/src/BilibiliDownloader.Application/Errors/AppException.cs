@@ -15,6 +15,11 @@ public sealed class AppException : Exception
     public string PublicCode => Code switch
     {
         AppErrorCode.InvalidUrl => "INVALID_URL",
+        AppErrorCode.InvalidChannel => "INVALID_CHANNEL",
+        AppErrorCode.ChannelNotFound => "CHANNEL_NOT_FOUND",
+        AppErrorCode.ChannelNotAvailable => "CHANNEL_NOT_AVAILABLE",
+        AppErrorCode.RateLimited => "RATE_LIMITED",
+        AppErrorCode.ChannelScanError => "CHANNEL_SCAN_ERROR",
         AppErrorCode.VideoNotFound => "VIDEO_NOT_FOUND",
         AppErrorCode.VideoNotAvailable => "VIDEO_NOT_AVAILABLE",
         AppErrorCode.NetworkError => "NETWORK_ERROR",

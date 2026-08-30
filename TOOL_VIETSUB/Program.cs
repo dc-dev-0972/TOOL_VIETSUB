@@ -14,6 +14,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using TOOL_VIETSUB.Auth;
 using TOOL_VIETSUB.Cloud;
+using TOOL_VIETSUB.Cloud.Translation;
 using TOOL_VIETSUB.Contracts;
 using TOOL_VIETSUB.Data;
 using TOOL_VIETSUB.Finance;
@@ -91,6 +92,17 @@ builder.Services.AddOptions<CloudAccessOptions>()
     .Bind(builder.Configuration.GetSection(CloudAccessOptions.SectionName))
     .Validate(options => options.ReservationLifetimeMinutes is >= 10 and <= 240,
         "Cloud reservation lifetime is invalid.")
+    .ValidateOnStart();
+builder.Services.AddOptions<CloudTranslationOptions>()
+    .Bind(builder.Configuration.GetSection(CloudTranslationOptions.SectionName))
+    .Validate(options => options.WorkerPollMilliseconds is >= 100 and <= 10000,
+        "Cloud translation worker poll interval is invalid.")
+    .Validate(options => options.WorkerLeaseMinutes is >= 3 and <= 30,
+        "Cloud translation worker lease is invalid.")
+    .Validate(options => options.ResultRetentionHours is >= 1 and <= 720,
+        "Cloud translation result retention is invalid.")
+    .Validate(options => options.MaximumActiveJobsPerUser is >= 1 and <= 100,
+        "Cloud translation user concurrency limit is invalid.")
     .ValidateOnStart();
 builder.Services.AddOptions<SepayOptions>()
     .Bind(builder.Configuration.GetSection(SepayOptions.SectionName))
@@ -308,6 +320,18 @@ builder.Services.AddRateLimiter(options =>
                 QueueLimit = 0,
                 AutoReplenishment = true,
             }));
+    options.AddPolicy("cloud-translation-create", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+                ?? httpContext.Connection.RemoteIpAddress?.ToString()
+                ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 30,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true,
+            }));
     options.OnRejected = async (context, cancellationToken) =>
     {
         await context.HttpContext.Response.WriteAsJsonAsync(
@@ -346,6 +370,15 @@ builder.Services.AddScoped<QuotaService>();
 builder.Services.AddScoped<CloudCredentialProtector>();
 builder.Services.AddScoped<CloudCredentialAllocationService>();
 builder.Services.AddScoped<CloudAccessService>();
+builder.Services.AddScoped<CloudTranslationPayloadProtector>();
+builder.Services.AddScoped<CloudTranslationJobService>();
+builder.Services.AddScoped<CloudTranslationJobProcessor>();
+builder.Services.AddScoped<AdminCloudTranslationService>();
+builder.Services.AddHttpClient<CloudTranslationProviderFactory>(client =>
+{
+    client.Timeout = Timeout.InfiniteTimeSpan;
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("TOOL-VIETSUB-Cloud-Proxy/1.0");
+});
 builder.Services.AddHttpClient<CloudCredentialProbeService>(client =>
 {
     client.Timeout = TimeSpan.FromSeconds(10);
@@ -361,6 +394,7 @@ builder.Services.AddHostedService<RegistrationCleanupService>();
 builder.Services.AddHostedService<QuotaReservationCleanupService>();
 builder.Services.AddHostedService<CloudReservationCleanupService>();
 builder.Services.AddHostedService<CloudAllocationReconciliationService>();
+builder.Services.AddHostedService<CloudTranslationWorker>();
 builder.Services.AddSingleton<ReleaseManifestStore>();
 builder.Services.AddSingleton<ShowcaseMediaStorage>();
 builder.Services.AddScoped<ShowcaseService>();

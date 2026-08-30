@@ -75,7 +75,6 @@ public sealed class CloudAccessIntegrationTests : IDisposable
             var service = new CloudAccessService(
                 database,
                 new EntitlementService(database),
-                protector,
                 Options.Create(new CloudAccessOptions { ReservationLifetimeMinutes = 45 }));
             var request = new AuthorizeCloudAccessRequest(
                 requestId,
@@ -91,7 +90,7 @@ public sealed class CloudAccessIntegrationTests : IDisposable
             var duplicateAuthorization = await service.AuthorizeAsync(userId, request, CancellationToken.None);
 
             Assert.True(authorized.Succeeded, authorized.ErrorMessage);
-            Assert.Equal(apiKey, authorized.Value!.ApiKey);
+            Assert.NotNull(authorized.Value);
             Assert.False(authorized.Value.Duplicate);
             reservationId = authorized.Value.ReservationId;
             Assert.True(duplicateAuthorization.Succeeded, duplicateAuthorization.ErrorMessage);

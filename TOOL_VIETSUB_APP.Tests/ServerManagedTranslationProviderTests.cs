@@ -1,6 +1,3 @@
-using System.Net;
-using System.Text;
-using System.Text.Json;
 using TOOL_VIETSUB_APP.Api;
 using TOOL_VIETSUB_APP.Core;
 using TOOL_VIETSUB_APP.Translation;
@@ -16,56 +13,24 @@ public sealed class ServerManagedTranslationProviderTests : IDisposable
         Guid.NewGuid().ToString("N"));
 
     [Fact]
-    public async Task Translation_UsesServerKeyInMemory_CallsProviderDirectly_AndCommitsUsage()
+    public async Task Translation_SubmitsServerProxyJob_AndNeverReceivesProviderCredential()
     {
-        const string apiKey = "server-managed-secret-key";
         var paths = new AppPaths(_root);
         var workspace = new ProjectWorkspaceService(paths);
-        var project = await workspace.CreateAsync(Guid.NewGuid(), "Managed Cloud key");
-        var job = new LocalJob { JobType = "TRANSLATE_CLOUD" };
-        project.Jobs.Add(job);
+        var project = await workspace.CreateAsync(Guid.NewGuid(), "Managed Cloud proxy");
+        var localJob = new LocalJob { JobType = "TRANSLATE_CLOUD" };
+        project.Jobs.Add(localJob);
         await workspace.SaveAsync(project);
 
         var cueId = Guid.NewGuid();
-        var handler = new StubHttpHandler(async request =>
-        {
-            Assert.Equal("https://api.groq.com/openai/v1/chat/completions", request.RequestUri?.AbsoluteUri);
-            Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
-            Assert.Equal(apiKey, request.Headers.Authorization?.Parameter);
-            var body = await request.Content!.ReadAsStringAsync();
-            Assert.DoesNotContain(apiKey, body, StringComparison.Ordinal);
-            return JsonResponse(new
-            {
-                choices = new[]
-                {
-                    new
-                    {
-                        finish_reason = "stop",
-                        message = new
-                        {
-                            content = JsonSerializer.Serialize(new
-                            {
-                                translations = new[]
-                                {
-                                    new { cueId = "c01", translatedText = "Xin chào", confidence = 0.96, warnings = Array.Empty<string>() },
-                                },
-                            }),
-                        },
-                    },
-                },
-                usage = new { prompt_tokens = 420, completion_tokens = 80 },
-            });
-        });
-        using var httpClient = new HttpClient(handler);
-        var gateway = new FakeCloudGateway(apiKey);
+        var gateway = new FakeCloudGateway(cueId);
         var provider = new ServerManagedTranslationProvider(
             gateway,
-            httpClient,
             workspace,
             project,
             TranslationProviders.Groq,
             "openai/gpt-oss-20b");
-        provider.BindJob(job);
+        provider.BindJob(localJob);
 
         var result = await provider.TranslateAsync(
             new TranslationSceneRequest(
@@ -82,98 +47,85 @@ public sealed class ServerManagedTranslationProviderTests : IDisposable
             CancellationToken.None);
 
         Assert.Equal("Xin chào", Assert.Single(result.Items).TranslatedText);
-        Assert.Equal(["authorize", "commit"], gateway.Operations);
-        Assert.Equal(420, gateway.CommittedUsage!.InputTokens);
-        Assert.Equal(80, gateway.CommittedUsage.OutputTokens);
-        var settlement = Assert.Single(job.CloudSettlements);
-        Assert.Equal("COMMITTED", settlement.Status);
+        Assert.Equal(["create", "get"], gateway.Operations);
+        Assert.Equal("Hello", Assert.Single(gateway.CreatedRequest!.Cues).OriginalText);
+        var settlement = Assert.Single(localJob.CloudSettlements);
+        Assert.Equal(gateway.TranslationJobId, settlement.TranslationJobId);
+        Assert.Equal("SUCCEEDED", settlement.Status);
         Assert.Equal(500, settlement.ActualInputUnits + settlement.ActualOutputUnits);
-        Assert.DoesNotContain(
-            apiKey,
-            string.Join('\n', Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories)
-                .Where(path => !path.EndsWith(".db", StringComparison.OrdinalIgnoreCase))
-                .Select(File.ReadAllText)),
-            StringComparison.Ordinal);
+        Assert.False(settlement.UsageWasEstimated);
     }
 
-    private static HttpResponseMessage JsonResponse(object value) => new(HttpStatusCode.OK)
+    private sealed class FakeCloudGateway(Guid cueId) : IDesktopCloudAccessGateway
     {
-        Content = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json"),
-    };
-
-    private sealed class StubHttpHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> respond)
-        : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request,
-            CancellationToken cancellationToken) => respond(request);
-    }
-
-    private sealed class FakeCloudGateway(string apiKey) : IDesktopCloudAccessGateway
-    {
-        private readonly Guid _reservationId = Guid.NewGuid();
+        public Guid TranslationJobId { get; } = Guid.NewGuid();
 
         public List<string> Operations { get; } = [];
 
-        public CommitCloudUsageApiRequest? CommittedUsage { get; private set; }
+        public CloudTranslationCreateApiRequest? CreatedRequest { get; private set; }
 
-        public Task<CloudAuthorizationApiResponse> AuthorizeAsync(
-            AuthorizeCloudAccessApiRequest request,
+        public Task<CloudTranslationJobApiResponse> CreateTranslationAsync(
+            CloudTranslationCreateApiRequest request,
             CancellationToken cancellationToken)
         {
-            Operations.Add("authorize");
-            return Task.FromResult(new CloudAuthorizationApiResponse(
-                _reservationId,
-                "HELD",
-                request.ProviderCode,
-                request.ModelId,
-                "LLM_TOKEN",
-                request.EstimatedInputTokens + request.EstimatedOutputTokens,
-                DateTime.UtcNow.AddMinutes(45),
-                1_000_000,
-                0,
-                request.EstimatedInputTokens + request.EstimatedOutputTokens,
-                900_000,
-                false,
-                apiKey));
+            Operations.Add("create");
+            CreatedRequest = request;
+            return Task.FromResult(Response(request.RequestId, "QUEUED", items: null));
         }
 
-        public Task<CloudReservationApiResponse> CommitAsync(
-            Guid reservationId,
-            CommitCloudUsageApiRequest request,
+        public Task<CloudTranslationJobApiResponse> GetTranslationAsync(
+            Guid translationJobId,
             CancellationToken cancellationToken)
         {
-            Operations.Add("commit");
-            CommittedUsage = request;
-            return Task.FromResult(new CloudReservationApiResponse(
-                reservationId,
-                "COMMITTED",
+            Operations.Add("get");
+            Assert.Equal(TranslationJobId, translationJobId);
+            return Task.FromResult(Response(
+                CreatedRequest!.RequestId,
+                "SUCCEEDED",
+                [new CloudTranslationItemApiResponse(
+                    cueId,
+                    "Xin chào",
+                    0.96,
+                    [],
+                    false,
+                false)]));
+        }
+
+        public Task<CloudTranslationJobApiResponse> GetTranslationByRequestAsync(
+            Guid requestId,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(Response(requestId, "QUEUED", items: null));
+
+        public Task<CloudTranslationJobApiResponse> CancelTranslationAsync(
+            Guid translationJobId,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(Response(CreatedRequest!.RequestId, "CANCELLED", items: null));
+
+        private CloudTranslationJobApiResponse Response(
+            Guid requestId,
+            string status,
+            IReadOnlyList<CloudTranslationItemApiResponse>? items) => new(
+                TranslationJobId,
+                requestId,
+                status,
                 TranslationProviders.Groq,
                 "openai/gpt-oss-20b",
-                "LLM_TOKEN",
-                10_000,
-                request.InputTokens + request.OutputTokens,
-                DateTime.UtcNow.AddMinutes(45),
+                1200,
+                600,
+                status == "SUCCEEDED" ? 420 : null,
+                status == "SUCCEEDED" ? 80 : null,
+                0,
+                status == "SUCCEEDED" ? 1 : 0,
+                0,
+                status == "SUCCEEDED" ? "PROVIDER" : null,
                 999_500,
-                false));
-        }
-
-        public Task<CloudReservationApiResponse> ReleaseAsync(
-            Guid reservationId,
-            CancellationToken cancellationToken)
-        {
-            Operations.Add("release");
-            return Task.FromResult(new CloudReservationApiResponse(
-                reservationId, "RELEASED", TranslationProviders.Groq, "openai/gpt-oss-20b",
-                "LLM_TOKEN", 10_000, null, DateTime.UtcNow.AddMinutes(45), 1_000_000, false));
-        }
-
-        public Task<CloudReservationApiResponse> GetStatusAsync(
-            Guid reservationId,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(new CloudReservationApiResponse(
-                reservationId, "HELD", TranslationProviders.Groq, "openai/gpt-oss-20b",
-                "LLM_TOKEN", 10_000, null, DateTime.UtcNow.AddMinutes(45), 990_000, false));
+                DateTime.UtcNow,
+                status == "QUEUED" ? null : DateTime.UtcNow,
+                status == "SUCCEEDED" ? DateTime.UtcNow : null,
+                null,
+                null,
+                items,
+                false);
     }
 
     public void Dispose()

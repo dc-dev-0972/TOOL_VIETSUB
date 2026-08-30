@@ -155,7 +155,6 @@ public sealed record DesktopTranslationSettings(
     string QualityMode,
     bool ReviewEnabled,
     bool FallbackToLocal,
-    bool ApiKeyConfigured,
     string ProjectContext,
     string CharacterInstructions,
     string StyleInstructions,

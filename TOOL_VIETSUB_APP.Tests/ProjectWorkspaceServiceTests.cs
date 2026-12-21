@@ -356,6 +356,80 @@ public sealed class ProjectWorkspaceServiceTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task ListAsync_PopulatesResolutionStageAndCachedCoverUrl()
+    {
+        var paths = new AppPaths(_root);
+        var service = new ProjectWorkspaceService(paths);
+        var ownerId = Guid.NewGuid();
+        var project = await service.CreateAsync(ownerId, "Video giới thiệu 1080p");
+        var sha256 = new string('a', 64);
+        var exportFile = Path.Combine(_root, "exported-video.mp4");
+        await File.WriteAllBytesAsync(exportFile, new byte[256]);
+        var coverPath = paths.GetCachePath("project-covers", "v1", $"{sha256}.jpg");
+        Directory.CreateDirectory(Path.GetDirectoryName(coverPath)!);
+        await File.WriteAllBytesAsync(coverPath, new byte[256]);
+
+        project.SourceVideo = new LocalMediaReference
+        {
+            FileName = "intro.mp4",
+            Sha256 = sha256,
+            Metadata = new MediaMetadata
+            {
+                Width = 1920,
+                Height = 1080,
+                DurationSeconds = 124.5,
+            },
+        };
+        project.Jobs.Add(new LocalJob
+        {
+            JobType = "EXPORT_VIDEO_LOCAL",
+            Status = LocalJobStatus.Completed,
+            Parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["destinationPath"] = exportFile,
+            },
+        });
+        await service.SaveAsync(project);
+
+        var list = await service.ListAsync(ownerId);
+        var summary = Assert.Single(list);
+        Assert.Equal(1920, summary.VideoWidth);
+        Assert.Equal(1080, summary.VideoHeight);
+        Assert.Equal(sha256, summary.SourceSha256);
+        Assert.Equal(ProjectWorkflowStages.Exported, summary.WorkflowStage);
+        Assert.Equal($"https://media.vietsub.local/project-thumbnail/v1/{sha256}.jpg", summary.ThumbnailUrl);
+        Assert.Equal(exportFile, summary.LatestExportPath);
+    }
+
+    [Fact]
+    public async Task RenameOwnedAndDeleteAsync_EnforcesOwnershipAndWorkspaceLock()
+    {
+        var paths = new AppPaths(_root);
+        var service = new ProjectWorkspaceService(paths);
+        var ownerId = Guid.NewGuid();
+        var otherUserId = Guid.NewGuid();
+        var created = await service.CreateAsync(ownerId, "Dự án tạm");
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.RenameOwnedAsync(created.ProjectId, otherUserId, "Tên trái phép"));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.DeleteAsync(created.ProjectId, otherUserId));
+
+        var renamed = await service.RenameOwnedAsync(created.ProjectId, ownerId, "Dự án đã đổi tên");
+        Assert.Equal("Dự án đã đổi tên", renamed.Name);
+
+        using (service.AcquireExclusiveLock(created.ProjectId))
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                service.DeleteAsync(created.ProjectId, ownerId));
+        }
+
+        await service.DeleteAsync(created.ProjectId, ownerId);
+        Assert.False(Directory.Exists(paths.GetProjectDirectory(created.ProjectId)));
+        Assert.Empty(await service.ListAsync(ownerId));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))

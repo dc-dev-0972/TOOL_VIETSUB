@@ -1,12 +1,14 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
 } from 'react'
 import { ExternalLink, Undo2 } from 'lucide-react'
 import { hasNativeHost, postToHost, subscribeToHost } from '../lib/host'
+import { PanelViewStateCaptureContext } from '../lib/panelViewState'
 
 export type DockablePanelId = 'settings' | 'preview' | 'subtitles' | 'timeline'
 
@@ -31,10 +33,26 @@ export function DockablePanel({
 }: DockablePanelProps) {
   const slotRef = useRef<HTMLDivElement>(null)
   const popupRef = useRef<Window | null>(null)
+  const viewStateCaptureHandlersRef = useRef(new Set<() => void>())
   const [detached, setDetached] = useState(false)
   const [dockTargetActive, setDockTargetActive] = useState(false)
 
+  const registerViewStateCapture = useCallback((capture: () => void) => {
+    viewStateCaptureHandlersRef.current.add(capture)
+    return () => viewStateCaptureHandlersRef.current.delete(capture)
+  }, [])
+  const capturePanelViewState = useCallback(() => {
+    viewStateCaptureHandlersRef.current.forEach((capture) => capture())
+  }, [])
+  const viewStateContextValue = useMemo(() => ({ registerCapture: registerViewStateCapture }), [registerViewStateCapture])
+
+  useEffect(() => {
+    window.addEventListener('pagehide', capturePanelViewState)
+    return () => window.removeEventListener('pagehide', capturePanelViewState)
+  }, [capturePanelViewState])
+
   const dockPanel = useCallback(() => {
+    capturePanelViewState()
     if (hasNativeHost()) {
       postToHost('panel:dock', { panelId })
       return
@@ -44,7 +62,7 @@ export function DockablePanel({
     popupRef.current = null
     setDetached(false)
     setDockTargetActive(false)
-  }, [panelId])
+  }, [capturePanelViewState, panelId])
 
   const detachPanel = useCallback(() => {
     if (detached) {
@@ -52,6 +70,9 @@ export function DockablePanel({
       else popupRef.current?.focus()
       return
     }
+
+    // Capture the current window before this panel's children are unmounted.
+    capturePanelViewState()
 
     const popup = window.open(
       `/index.html?detachedPanel=${encodeURIComponent(panelId)}`,
@@ -66,7 +87,7 @@ export function DockablePanel({
 
     popupRef.current = popup
     setDetached(true)
-  }, [defaultHeight, defaultWidth, detached, panelId])
+  }, [capturePanelViewState, defaultHeight, defaultWidth, detached, panelId])
 
   useEffect(() => subscribeToHost((message) => {
     if (message.panelId !== panelId) return
@@ -138,46 +159,50 @@ export function DockablePanel({
     }
 
     return (
-      <div
-        className={`dockable-panel dockable-panel--${panelId} is-panel-window is-panel-window-active`}
-        data-panel-id={panelId}
-      >
-        <button
-          type="button"
-          className="dockable-panel__restore"
-          aria-label={`Đưa ${title} về cửa sổ chính`}
-          title={`Đưa ${title} về cửa sổ chính`}
-          onClick={dockPanel}
+      <PanelViewStateCaptureContext.Provider value={viewStateContextValue}>
+        <div
+          className={`dockable-panel dockable-panel--${panelId} is-panel-window is-panel-window-active`}
+          data-panel-id={panelId}
         >
-          <Undo2 size={14} />
-        </button>
-        {children}
-      </div>
+          <button
+            type="button"
+            className="dockable-panel__restore"
+            aria-label={`Đưa ${title} về cửa sổ chính`}
+            title={`Đưa ${title} về cửa sổ chính`}
+            onClick={dockPanel}
+          >
+            <Undo2 size={14} />
+          </button>
+          {children}
+        </div>
+      </PanelViewStateCaptureContext.Provider>
     )
   }
 
   return (
-    <div
-      ref={slotRef}
-      className={`dockable-panel dockable-panel--${panelId} ${detached ? 'is-detached' : ''} ${dockTargetActive ? 'is-dock-target' : ''}`}
-      data-panel-id={panelId}
-    >
-      {detached ? (
-        null
-      ) : (
-        <>
-          <button
-            type="button"
-            className="dockable-panel__detach"
-            aria-label={`Tách ${title} ra cửa sổ riêng`}
-            title={`Tách ${title} ra cửa sổ riêng`}
-            onClick={detachPanel}
-          >
-            <ExternalLink size={14} />
-          </button>
-          {children}
-        </>
-      )}
-    </div>
+    <PanelViewStateCaptureContext.Provider value={viewStateContextValue}>
+      <div
+        ref={slotRef}
+        className={`dockable-panel dockable-panel--${panelId} ${detached ? 'is-detached' : ''} ${dockTargetActive ? 'is-dock-target' : ''}`}
+        data-panel-id={panelId}
+      >
+        {detached ? (
+          null
+        ) : (
+          <>
+            <button
+              type="button"
+              className="dockable-panel__detach"
+              aria-label={`Tách ${title} ra cửa sổ riêng`}
+              title={`Tách ${title} ra cửa sổ riêng`}
+              onClick={detachPanel}
+            >
+              <ExternalLink size={14} />
+            </button>
+            {children}
+          </>
+        )}
+      </div>
+    </PanelViewStateCaptureContext.Provider>
   )
 }

@@ -146,6 +146,36 @@ public sealed class ProjectsController(ToolVietSubDbContext database) : Controll
         return Ok(ApiEnvelope<ProjectResponse>.Ok(Map(project), HttpContext.TraceIdentifier));
     }
 
+    [HttpDelete("{projectId:guid}")]
+    public async Task<IActionResult> Delete(
+        Guid projectId,
+        CancellationToken cancellationToken)
+    {
+        if (!User.TryGetUserId(out var userId))
+        {
+            return InvalidToken();
+        }
+
+        var project = await database.Projects.SingleOrDefaultAsync(
+            item => item.ProjectId == projectId && item.OwnerUserId == userId,
+            cancellationToken);
+        if (project is null)
+        {
+            return NotFound(ApiEnvelope<object>.Fail(
+                "PROJECT_NOT_FOUND", "Không tìm thấy dự án.", HttpContext.TraceIdentifier));
+        }
+
+        if (project.DeletedAtUtc is null)
+        {
+            var nowUtc = DateTime.UtcNow;
+            project.DeletedAtUtc = nowUtc;
+            project.UpdatedAtUtc = nowUtc;
+            await database.SaveChangesAsync(cancellationToken);
+        }
+
+        return Ok(ApiEnvelope<ProjectResponse>.Ok(Map(project), HttpContext.TraceIdentifier));
+    }
+
     private UnauthorizedObjectResult InvalidToken() => Unauthorized(ApiEnvelope<object>.Fail(
         "AUTH_TOKEN_INVALID", "Token đăng nhập không hợp lệ.", HttpContext.TraceIdentifier));
 

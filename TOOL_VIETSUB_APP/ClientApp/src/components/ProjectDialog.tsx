@@ -20,6 +20,7 @@ type ProjectDialogProps = {
   error: string | null
   onClose: () => void
   onCreate: (name: string) => void
+  onCreateWithVideo?: (name?: string) => void
   onOpen: (projectId: string) => void
   onRename: (name: string) => void
 }
@@ -39,6 +40,7 @@ export function ProjectDialog({
   error,
   onClose,
   onCreate,
+  onCreateWithVideo,
   onOpen,
   onRename,
 }: ProjectDialogProps) {
@@ -142,6 +144,19 @@ export function ProjectDialog({
                   Tạo dự án
                 </button>
               </div>
+              {onCreateWithVideo ? (
+                <div className="project-create-quick-video">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onCreateWithVideo(newName.trim() || undefined)}
+                  >
+                    <FileVideo2 size={15} />
+                    Chọn video từ máy để tạo &amp; mở ngay
+                  </button>
+                  <small>Nếu để trống tên dự án, app sẽ tự lấy theo tên file video.</small>
+                </div>
+              ) : null}
             </form>
           </section>
 

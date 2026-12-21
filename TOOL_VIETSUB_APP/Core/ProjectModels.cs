@@ -838,6 +838,16 @@ public sealed class LocalJobStep
     public string? ErrorMessage { get; set; }
 }
 
+public static class ProjectWorkflowStages
+{
+    public const string Draft = "draft";
+    public const string Editing = "editing";
+    public const string Translated = "translated";
+    public const string Voiced = "voiced";
+    public const string Exported = "exported";
+    public const string Recovery = "recovery";
+}
+
 public sealed record ProjectSummary(
     Guid ProjectId,
     string Name,
@@ -845,4 +855,10 @@ public sealed record ProjectSummary(
     DateTime UpdatedAtUtc,
     bool NeedsRecovery,
     string? SourceFileName,
-    double? DurationSeconds);
+    double? DurationSeconds,
+    int? VideoWidth = null,
+    int? VideoHeight = null,
+    string? SourceSha256 = null,
+    string WorkflowStage = ProjectWorkflowStages.Draft,
+    string? ThumbnailUrl = null,
+    string? LatestExportPath = null);

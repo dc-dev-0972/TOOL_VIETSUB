@@ -92,6 +92,14 @@ export type VoiceSynthesisJobMetrics = {
   timingWarningCues?: number
 }
 
+export type ProjectWorkflowStage =
+  | 'draft'
+  | 'editing'
+  | 'translated'
+  | 'voiced'
+  | 'exported'
+  | 'recovery'
+
 export type ProjectSummaryInfo = {
   projectId: string
   name: string
@@ -100,6 +108,12 @@ export type ProjectSummaryInfo = {
   needsRecovery: boolean
   sourceFileName: string | null
   durationSeconds: number | null
+  videoWidth?: number | null
+  videoHeight?: number | null
+  sourceSha256?: string | null
+  workflowStage?: ProjectWorkflowStage | string
+  thumbnailUrl?: string | null
+  latestExportPath?: string | null
 }
 
 export type ProjectInfo = {

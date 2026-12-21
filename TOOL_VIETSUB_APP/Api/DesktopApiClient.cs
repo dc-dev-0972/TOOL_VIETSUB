@@ -188,6 +188,16 @@ public sealed class DesktopApiClient : IDisposable
             authenticated: true,
             cancellationToken);
 
+    public Task<ProjectApiResponse> DeleteProjectAsync(
+        Guid projectId,
+        CancellationToken cancellationToken) =>
+        SendAsync<ProjectApiResponse>(
+            HttpMethod.Delete,
+            $"api/v1/projects/{projectId:D}",
+            body: null,
+            authenticated: true,
+            cancellationToken);
+
     public Task<QuotaReservationApiResponse> ReserveQuotaAsync(
         ReserveQuotaApiRequest request,
         CancellationToken cancellationToken) =>

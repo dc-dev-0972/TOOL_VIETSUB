@@ -75,11 +75,31 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
         var account = RequireAccount();
         var projects = await _projects.ListAsync(account.UserId, cancellationToken);
         var current = CurrentProject;
-        return current is null
-            ? projects
-            : projects.Select(item => item.ProjectId == current.ProjectId
-                ? item with { NeedsRecovery = current.RecoveryRequired }
-                : item).ToArray();
+        if (current is null)
+        {
+            return projects;
+        }
+
+        var currentExportPath = ProjectWorkspaceService.ResolveLatestExportPath(current);
+        var currentStage = ProjectWorkspaceService.ResolveWorkflowStage(
+            current,
+            current.RecoveryRequired,
+            currentExportPath);
+        return projects.Select(item => item.ProjectId == current.ProjectId
+            ? item with
+            {
+                NeedsRecovery = current.RecoveryRequired,
+                WorkflowStage = currentStage,
+                LatestExportPath = currentExportPath ?? item.LatestExportPath,
+            }
+            : item).ToArray();
+    }
+
+    internal async Task<IReadOnlyList<ProjectCoverRequest>> ListCoverRequestsAsync(
+        CancellationToken cancellationToken)
+    {
+        var account = RequireAccount();
+        return await _projects.ListCoverRequestsAsync(account.UserId, cancellationToken);
     }
 
     public async Task<DesktopProjectState> CreateAsync(
@@ -149,6 +169,81 @@ public sealed class DesktopWorkspaceCoordinator : IAsyncDisposable
         manifest.UpdatedAtUtc = renamed.UpdatedAtUtc;
         await _session!.FlushAsync(cancellationToken);
         return Map(manifest);
+    }
+
+    public async Task<DesktopProjectState?> RenameAsync(
+        Guid projectId,
+        string name,
+        CancellationToken cancellationToken)
+    {
+        var account = RequireAccount();
+        if (CurrentProject?.ProjectId == projectId)
+        {
+            return await RenameAsync(name, cancellationToken);
+        }
+
+        await _auth.ExecuteAuthenticatedAsync(
+            (api, token) => api.RenameProjectAsync(
+                projectId,
+                new RenameProjectApiRequest(name.Trim()),
+                token),
+            cancellationToken);
+        _ = await _projects.RenameOwnedAsync(projectId, account.UserId, name, cancellationToken);
+        return null;
+    }
+
+    public async Task<bool> DeleteAsync(
+        Guid projectId,
+        CancellationToken cancellationToken)
+    {
+        var account = RequireAccount();
+        var wasCurrent = CurrentProject?.ProjectId == projectId;
+        if (wasCurrent)
+        {
+            if (_importCancellation is not null)
+            {
+                throw new InvalidOperationException("Hãy hủy quá trình nhập video trước khi xóa dự án.");
+            }
+
+            var hasRunningJob = CurrentProject!.Jobs.Any(job =>
+                job.Status is LocalJobStatus.Pending or LocalJobStatus.Running);
+            if (hasRunningJob)
+            {
+                throw new InvalidOperationException("Hãy dừng hoặc hủy tác vụ đang chạy trước khi xóa dự án.");
+            }
+        }
+
+        try
+        {
+            await _auth.ExecuteAuthenticatedAsync(
+                (api, token) => api.DeleteProjectAsync(projectId, token),
+                cancellationToken);
+        }
+        catch (ApiClientException exception) when (exception.StatusCode == 404)
+        {
+            // Local draft not present or already removed on the server can still be removed locally.
+        }
+
+        if (wasCurrent)
+        {
+            await CloseCurrentAsync(cancellationToken);
+        }
+
+        await _projects.DeleteAsync(projectId, account.UserId, cancellationToken);
+        return wasCurrent;
+    }
+
+    public async Task<(string DirectoryPath, string? FileToSelectPath)> GetOpenFolderTargetAsync(
+        Guid projectId,
+        bool preferExport,
+        CancellationToken cancellationToken)
+    {
+        var account = RequireAccount();
+        return await _projects.ResolveOpenTargetAsync(
+            projectId,
+            account.UserId,
+            preferExport,
+            cancellationToken);
     }
 
     public async Task<DesktopProjectState> UpdateLanguageSettingsAsync(

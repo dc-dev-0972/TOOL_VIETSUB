@@ -56,6 +56,16 @@ public sealed class ProjectApiIntegrationTests
             Assert.True(envelope.Success);
             Assert.Contains(envelope.Data!, item =>
                 item.ProjectId == projectId && item.Name == "__PROJECT_API_INTEGRATION_TEST__");
+
+            var deleteAction = await controller.Delete(projectId, CancellationToken.None);
+            var deleteOk = Assert.IsType<OkObjectResult>(deleteAction);
+            var deleteEnvelope = Assert.IsType<ApiEnvelope<ProjectResponse>>(deleteOk.Value);
+            Assert.True(deleteEnvelope.Success);
+
+            var listAfterDelete = await controller.List(CancellationToken.None);
+            var listAfterOk = Assert.IsType<OkObjectResult>(listAfterDelete);
+            var listAfterEnvelope = Assert.IsType<ApiEnvelope<IReadOnlyList<ProjectResponse>>>(listAfterOk.Value);
+            Assert.DoesNotContain(listAfterEnvelope.Data!, item => item.ProjectId == projectId);
         }
         finally
         {

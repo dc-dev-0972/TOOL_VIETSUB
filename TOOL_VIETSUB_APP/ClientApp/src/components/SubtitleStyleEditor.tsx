@@ -10,7 +10,7 @@ import {
 } from 'lucide-react'
 import { applySubtitlePreset, subtitleStylePresets } from '../lib/subtitleStyle'
 import type { SubtitleStyleSettings } from '../types'
-import { CompactRange, SelectField } from './Ui'
+import { CompactRange, OptionPickerField } from './Ui'
 
 type SubtitleStyleEditorProps = {
   style: SubtitleStyleSettings
@@ -82,19 +82,21 @@ export function SubtitleStyleEditor({
         ))}
       </div>
 
-      <SelectField
+      <OptionPickerField
         label="FONT CHỮ"
         value={style.fontFamily}
         disabled={disabled}
         helper="Danh sách font tương thích cả preview và FFmpeg"
-        onChange={(event) => update({ fontFamily: event.target.value as SubtitleStyleSettings['fontFamily'] })}
-      >
-        <option value="Arial">Arial</option>
-        <option value="Segoe UI">Segoe UI</option>
-        <option value="Tahoma">Tahoma</option>
-        <option value="Verdana">Verdana</option>
-        <option value="Times New Roman">Times New Roman</option>
-      </SelectField>
+        dialogDescription="Chọn font sẽ được dùng đồng nhất trong preview và video xuất ra."
+        options={[
+          { value: 'Arial', label: 'Arial', description: 'Sans-serif phổ biến, dễ đọc trên nhiều thiết bị.', badge: 'TƯƠNG THÍCH CAO' },
+          { value: 'Segoe UI', label: 'Segoe UI', description: 'Giao diện hiện đại, phù hợp văn bản tiếng Việt.' },
+          { value: 'Tahoma', label: 'Tahoma', description: 'Nét chữ gọn, rõ ở kích thước nhỏ.' },
+          { value: 'Verdana', label: 'Verdana', description: 'Khoảng cách rộng, dễ đọc trên nền video.' },
+          { value: 'Times New Roman', label: 'Times New Roman', description: 'Serif cổ điển cho phong cách phụ đề khác biệt.' },
+        ]}
+        onChange={(value) => update({ fontFamily: value as SubtitleStyleSettings['fontFamily'] })}
+      />
 
       <div className="subtitle-style-range-grid">
         <CompactRange

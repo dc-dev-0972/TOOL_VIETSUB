@@ -44,6 +44,7 @@ public sealed class MainForm : Form
     private readonly UpdateCoordinator _updateCoordinator;
     private readonly FfmpegRuntimeProvisioner _ffmpegProvisioner;
     private readonly TimelineThumbnailService _timelineThumbnails;
+    private readonly ProjectCoverThumbnailService _coverThumbnails;
     private readonly CancellationTokenSource _lifetimeCancellation = new();
     private readonly System.Windows.Forms.Timer _sessionTimer;
     private readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web);
@@ -93,6 +94,16 @@ public sealed class MainForm : Form
             sourceSha256 = thumbnail.SourceSha256,
             index = thumbnail.Index,
         });
+        _coverThumbnails = new ProjectCoverThumbnailService(
+            new AppPaths(),
+            () => _ffmpegProvisioner.GetStatus().FfmpegPath);
+        _coverThumbnails.CoverReady += (_, cover) => PostFromAnyThread(new
+        {
+            type = "home:thumbnail:ready",
+            projectId = cover.ProjectId,
+            sourceSha256 = cover.SourceSha256,
+            url = cover.Url,
+        });
         _workspaceCoordinator.ImportProgressChanged += (_, progress) => PostMessage(new
         {
             type = "video:import:progress",
@@ -102,8 +113,9 @@ public sealed class MainForm : Form
         {
             if (job.JobType == "EXPORT_VIDEO_LOCAL")
             {
-                _timelineThumbnails.SetResourcePaused(
-                    job.Status is LocalJobStatus.Pending or LocalJobStatus.Running);
+                var paused = job.Status is LocalJobStatus.Pending or LocalJobStatus.Running;
+                _timelineThumbnails.SetResourcePaused(paused);
+                _coverThumbnails.SetResourcePaused(paused);
             }
             var currentProjectId = _workspaceCoordinator.CurrentProject?.ProjectId;
             var jobProjectId = job.ProjectId == Guid.Empty ? currentProjectId : job.ProjectId;
@@ -216,6 +228,9 @@ public sealed class MainForm : Form
             CoreWebView2WebResourceContext.All);
         core.AddWebResourceRequestedFilter(
             $"https://{MediaHostName}/thumbnail/*",
+            CoreWebView2WebResourceContext.Image);
+        core.AddWebResourceRequestedFilter(
+            $"https://{MediaHostName}/project-thumbnail/*",
             CoreWebView2WebResourceContext.Image);
         core.WebResourceRequested += OnMediaResourceRequested;
 
@@ -495,7 +510,8 @@ public sealed class MainForm : Form
         if (!Uri.TryCreate(eventArgs.Request.Uri, UriKind.Absolute, out var uri)
             || !string.Equals(uri.Host, MediaHostName, StringComparison.OrdinalIgnoreCase)
             || (uri.AbsolutePath is not ("/video" or "/voice" or "/background-music")
-                && !uri.AbsolutePath.StartsWith("/thumbnail/", StringComparison.Ordinal)))
+                && !uri.AbsolutePath.StartsWith("/thumbnail/", StringComparison.Ordinal)
+                && !uri.AbsolutePath.StartsWith("/project-thumbnail/", StringComparison.Ordinal)))
         {
             return;
         }
@@ -505,6 +521,12 @@ public sealed class MainForm : Form
             if (uri.AbsolutePath.StartsWith("/thumbnail/", StringComparison.Ordinal))
             {
                 ServeTimelineThumbnail(eventArgs, uri.AbsolutePath);
+                return;
+            }
+
+            if (uri.AbsolutePath.StartsWith("/project-thumbnail/", StringComparison.Ordinal))
+            {
+                ServeProjectCoverThumbnail(eventArgs, uri.AbsolutePath);
                 return;
             }
 
@@ -635,6 +657,9 @@ public sealed class MainForm : Form
                 case "panel:dock":
                     DockDetachedPanel(ReadPanelId(document.RootElement));
                     break;
+                case "panel:dock-all":
+                    DockAllDetachedPanels();
+                    break;
                 case "panel:focus":
                     FocusDetachedPanel(ReadPanelId(document.RootElement));
                     break;
@@ -683,17 +708,32 @@ public sealed class MainForm : Form
                 case "project:list":
                     await SendProjectListAsync();
                     break;
+                case "home:thumbnails:request":
+                    await RequestHomeCoverThumbnailsAsync();
+                    break;
                 case "project:recover":
                     await SendProjectRecoveryAsync();
                     break;
                 case "project:create":
                     await CreateProjectAsync(document.RootElement);
                     break;
+                case "project:create-with-video":
+                    {
+                        var message = document.RootElement.Clone();
+                        QueueModalOperation(() => CreateProjectWithVideoAsync(message));
+                        break;
+                    }
                 case "project:open":
                     await OpenProjectAsync(document.RootElement);
                     break;
                 case "project:rename":
                     await RenameProjectAsync(document.RootElement);
+                    break;
+                case "project:delete":
+                    await DeleteProjectAsync(document.RootElement);
+                    break;
+                case "project:folder:open":
+                    await OpenProjectFolderAsync(document.RootElement);
                     break;
                 case "project:settings:update":
                     await UpdateProjectSettingsAsync(document.RootElement);
@@ -1267,6 +1307,70 @@ public sealed class MainForm : Form
         }
     }
 
+    private async Task CreateProjectWithVideoAsync(JsonElement message)
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = "Chọn video để tạo dự án mới",
+            Filter = "Video được hỗ trợ|*.mp4;*.mkv;*.mov;*.webm|Tất cả tệp|*.*",
+            CheckFileExists = true,
+            Multiselect = false,
+        };
+
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+        {
+            PostMessage(new { type = "project:idle" });
+            return;
+        }
+
+        var customName = message.TryGetProperty("name", out var nameElement)
+            && nameElement.ValueKind == JsonValueKind.String
+            ? nameElement.GetString()?.Trim()
+            : null;
+        var fallbackName = Path.GetFileNameWithoutExtension(dialog.FileName).Trim();
+        var projectName = !string.IsNullOrWhiteSpace(customName)
+            ? customName
+            : !string.IsNullOrWhiteSpace(fallbackName)
+                ? fallbackName
+                : $"Dự án {DateTime.Now:dd/MM HH:mm}";
+        if (projectName.Length > 120)
+        {
+            projectName = projectName[..120].Trim();
+        }
+
+        var mode = message.TryGetProperty("mode", out var modeElement)
+            && string.Equals(modeElement.GetString(), "link", StringComparison.OrdinalIgnoreCase)
+            ? MediaImportMode.Link
+            : MediaImportMode.Copy;
+
+        try
+        {
+            PostMessage(new { type = "project:busy", operation = "create" });
+            var state = await _workspaceCoordinator.CreateAsync(projectName, _lifetimeCancellation.Token);
+            PostMessage(new { type = "project:state", project = state });
+            await SendProjectListAsync();
+        }
+        catch (Exception exception)
+        {
+            HandleWorkspaceException(exception);
+            return;
+        }
+
+        if (!_ffmpegProvisioner.GetStatus().Ready)
+        {
+            _pendingVideoImport = new PendingVideoImport(dialog.FileName, mode);
+            PostMessage(new
+            {
+                type = "ffmpeg:install:required",
+                status = _ffmpegProvisioner.GetStatus(),
+                fileName = Path.GetFileName(dialog.FileName),
+            });
+            return;
+        }
+
+        await ImportVideoFileAsync(dialog.FileName, mode);
+    }
+
     private async Task OpenProjectAsync(JsonElement message)
     {
         if (!TryGetRequiredString(message, "projectId", out var projectText)
@@ -1297,12 +1401,102 @@ public sealed class MainForm : Form
             return;
         }
 
+        Guid? targetProjectId = null;
+        if (message.TryGetProperty("projectId", out var idElement)
+            && idElement.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(idElement.GetString()))
+        {
+            if (!Guid.TryParse(idElement.GetString(), out var parsedId))
+            {
+                PostWorkspaceError("PROJECT_ID_INVALID", "Mã dự án không hợp lệ.");
+                return;
+            }
+            targetProjectId = parsedId;
+        }
+
         try
         {
             PostMessage(new { type = "project:busy", operation = "rename" });
-            var state = await _workspaceCoordinator.RenameAsync(name, _lifetimeCancellation.Token);
-            PostMessage(new { type = "project:state", project = state });
+            DesktopProjectState? state = targetProjectId is Guid projectId
+                ? await _workspaceCoordinator.RenameAsync(projectId, name, _lifetimeCancellation.Token)
+                : await _workspaceCoordinator.RenameAsync(name, _lifetimeCancellation.Token);
+            if (state is not null)
+            {
+                PostMessage(new { type = "project:state", project = state });
+            }
+            else
+            {
+                PostMessage(new { type = "project:renamed", projectId = targetProjectId, name = name.Trim() });
+            }
             await SendProjectListAsync();
+        }
+        catch (Exception exception)
+        {
+            HandleWorkspaceException(exception);
+        }
+    }
+
+    private async Task DeleteProjectAsync(JsonElement message)
+    {
+        if (!TryGetRequiredString(message, "projectId", out var projectText)
+            || !Guid.TryParse(projectText, out var projectId))
+        {
+            PostWorkspaceError("PROJECT_ID_INVALID", "Mã dự án không hợp lệ.");
+            return;
+        }
+
+        try
+        {
+            PostMessage(new { type = "project:busy", operation = "delete" });
+            var wasCurrent = await _workspaceCoordinator.DeleteAsync(projectId, _lifetimeCancellation.Token);
+            if (wasCurrent)
+            {
+                DockAllDetachedPanels();
+            }
+
+            PostMessage(new { type = "project:deleted", projectId, wasCurrent });
+            await SendProjectListAsync();
+        }
+        catch (Exception exception)
+        {
+            HandleWorkspaceException(exception);
+        }
+    }
+
+    private async Task OpenProjectFolderAsync(JsonElement message)
+    {
+        if (!TryGetRequiredString(message, "projectId", out var projectText)
+            || !Guid.TryParse(projectText, out var projectId))
+        {
+            PostWorkspaceError("PROJECT_ID_INVALID", "Mã dự án không hợp lệ.");
+            return;
+        }
+
+        var preferExport = message.TryGetProperty("target", out var targetElement)
+            && targetElement.ValueKind == JsonValueKind.String
+            && string.Equals(targetElement.GetString(), "export", StringComparison.OrdinalIgnoreCase);
+
+        try
+        {
+            var (directoryPath, fileToSelectPath) = await _workspaceCoordinator.GetOpenFolderTargetAsync(
+                projectId,
+                preferExport,
+                _lifetimeCancellation.Token);
+            var startInfo = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                UseShellExecute = true,
+            };
+            if (!string.IsNullOrWhiteSpace(fileToSelectPath) && File.Exists(fileToSelectPath))
+            {
+                startInfo.ArgumentList.Add($"/select,{fileToSelectPath}");
+            }
+            else
+            {
+                startInfo.ArgumentList.Add(directoryPath);
+            }
+
+            System.Diagnostics.Process.Start(startInfo);
         }
         catch (Exception exception)
         {
@@ -1986,10 +2180,40 @@ public sealed class MainForm : Form
         {
             var projects = await _workspaceCoordinator.ListAsync(_lifetimeCancellation.Token);
             PostMessage(new { type = "project:list", projects });
+            await RequestHomeCoverThumbnailsAsync();
         }
         catch (Exception exception)
         {
             HandleWorkspaceException(exception);
+        }
+    }
+
+    private async Task RequestHomeCoverThumbnailsAsync()
+    {
+        if (!_authSessionManager.CurrentState.IsAuthenticated)
+        {
+            return;
+        }
+
+        try
+        {
+            var coverRequests = await _workspaceCoordinator.ListCoverRequestsAsync(_lifetimeCancellation.Token);
+            if (coverRequests.Count > 0)
+            {
+                _coverThumbnails.Request(coverRequests);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // App shutting down.
+        }
+        catch (Exception exception)
+        {
+#if !DEBUG
+            _ = exception;
+#else
+            System.Diagnostics.Debug.WriteLine(exception);
+#endif
         }
     }
 
@@ -2413,7 +2637,20 @@ public sealed class MainForm : Form
         CoreWebView2WebResourceRequestedEventArgs eventArgs,
         string absolutePath)
     {
-        var cachedPath = _timelineThumbnails.TryResolveCachedPath(absolutePath);
+        ServeCachedJpeg(eventArgs, _timelineThumbnails.TryResolveCachedPath(absolutePath));
+    }
+
+    private void ServeProjectCoverThumbnail(
+        CoreWebView2WebResourceRequestedEventArgs eventArgs,
+        string absolutePath)
+    {
+        ServeCachedJpeg(eventArgs, _coverThumbnails.TryResolveCachedPath(absolutePath));
+    }
+
+    private void ServeCachedJpeg(
+        CoreWebView2WebResourceRequestedEventArgs eventArgs,
+        string? cachedPath)
+    {
         if (cachedPath is null)
         {
             eventArgs.Response = _webView.CoreWebView2.Environment.CreateWebResourceResponse(
@@ -2930,6 +3167,9 @@ public sealed class MainForm : Form
         core.AddWebResourceRequestedFilter(
             $"https://{MediaHostName}/thumbnail/*",
             CoreWebView2WebResourceContext.Image);
+        core.AddWebResourceRequestedFilter(
+            $"https://{MediaHostName}/project-thumbnail/*",
+            CoreWebView2WebResourceContext.Image);
         core.WebResourceRequested += OnMediaResourceRequested;
         core.WebMessageReceived += OnWebMessageReceived;
         core.Settings.AreDefaultContextMenusEnabled = false;
@@ -3012,6 +3252,17 @@ public sealed class MainForm : Form
         }
 
         panelForm.Close();
+    }
+
+    private void DockAllDetachedPanels()
+    {
+        foreach (var panelForm in _detachedPanels.Values.ToArray())
+        {
+            if (!panelForm.IsDisposed && !panelForm.Disposing)
+            {
+                panelForm.Close();
+            }
+        }
     }
 
     private void FocusDetachedPanel(string? panelId)
@@ -3320,6 +3571,7 @@ public sealed class MainForm : Form
         _ffmpegInstallCancellation?.Cancel();
         try
         {
+            await _coverThumbnails.DisposeAsync();
             await _timelineThumbnails.DisposeAsync();
             await _workspaceCoordinator.DisposeAsync();
             if (_ffmpegInstallTask is not null)

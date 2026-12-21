@@ -32,6 +32,13 @@ import { buildOriginalAudioClips } from '../lib/timelineAudio'
 import { getTimelineFollowGeometry } from '../lib/timelineGeometry'
 import { selectVisibleTimelineItems } from '../lib/longFormVirtualization'
 import {
+  createPanelViewKey,
+  readPanelViewState,
+  usePanelViewStateCapture,
+  usePersistentScrollPosition,
+  writePanelViewState,
+} from '../lib/panelViewState'
+import {
   buildTimelineThumbnailSamples,
   prioritizeTimelineThumbnailIndices,
   timelineThumbnailCount,
@@ -42,6 +49,7 @@ import type { BackgroundMusicInfo, SubtitleSegment, VideoInfo, VoiceBoundaryMode
 import { CompactRange, IconButton } from './Ui'
 
 type TimelineProps = {
+  projectKey?: string
   video: VideoInfo | null
   flipHorizontal: boolean
   flipVertical: boolean
@@ -108,6 +116,10 @@ type RenderedTimelineThumbnail = TimelineThumbnailSample & {
 
 type TimelineInteractionMode = 'IDLE' | 'FOLLOWING' | 'SCRUBBING' | 'DRAGGING_ANCHOR'
 
+type TimelineViewState = {
+  timelineZoom: number
+}
+
 const minimumTimelineSurfaceWidth = 900
 const defaultPlayheadAnchorRatio = 0.5
 const minimumPlayheadAnchorRatio = 0.1
@@ -117,6 +129,7 @@ const playbackViewportUpdateIntervalMilliseconds = 120
 const userScrubSeekIntervalMilliseconds = 50
 const userScrubSettleMilliseconds = 140
 export function Timeline({
+  projectKey = 'workspace',
   video,
   flipHorizontal,
   flipVertical,
@@ -163,7 +176,11 @@ export function Timeline({
   onUpdateVoiceBoundary,
   onNotify,
 }: TimelineProps) {
-  const [timelineZoom, setTimelineZoom] = useState(100)
+  const timelineScrollScope = video?.sha256 ?? video?.fileName ?? 'empty-video'
+  const timelineViewKey = createPanelViewKey('timeline', projectKey, `view:${timelineScrollScope}`)
+  const timelineScrollKey = createPanelViewKey('timeline', projectKey, `scroll:${timelineScrollScope}`)
+  const initialViewState = readPanelViewState<Partial<TimelineViewState>>(timelineViewKey, {})
+  const [timelineZoom, setTimelineZoom] = useState(() => Math.min(100, Math.max(0, initialViewState.timelineZoom ?? 100)))
   const [bookmarks, setBookmarks] = useState<number[]>([])
   const [editingSegmentId, setEditingSegmentId] = useState<number | null>(null)
   const [draftTranslation, setDraftTranslation] = useState('')
@@ -189,6 +206,7 @@ export function Timeline({
   const editingAnchorRef = useRef<HTMLButtonElement>(null)
   const boundaryMenuRef = useRef<HTMLDivElement>(null)
   const boundaryAnchorRef = useRef<HTMLButtonElement>(null)
+  const restoringTimelineScrollRef = useRef(false)
   const thumbnailCacheRef = useRef<Map<string, string>>(new Map())
   const visibleThumbnailKeysRef = useRef<Set<string>>(new Set())
   const viewportUpdateTimerRef = useRef<number | null>(null)
@@ -317,6 +335,26 @@ export function Timeline({
   const thumbnailSourceKey = video
     ? `${video.sha256 ?? video.fileName}:${video.playbackUrl ?? ''}`
     : ''
+  const handleTimelineScrollRestoringChange = useCallback((restoring: boolean) => {
+    restoringTimelineScrollRef.current = restoring
+  }, [])
+  usePersistentScrollPosition(
+    timelineCanvasRef,
+    timelineScrollKey,
+    'left',
+    handleTimelineScrollRestoringChange,
+  )
+
+  usePanelViewStateCapture(() => {
+    writePanelViewState(timelineViewKey, { timelineZoom } satisfies TimelineViewState)
+    if (timelineCanvasRef.current) {
+      writePanelViewState(timelineScrollKey, timelineCanvasRef.current.scrollLeft)
+    }
+  })
+
+  useEffect(() => {
+    writePanelViewState(timelineViewKey, { timelineZoom } satisfies TimelineViewState)
+  }, [timelineViewKey, timelineZoom])
 
   const updateTimelineViewport = useCallback(() => {
     const canvas = timelineCanvasRef.current
@@ -479,6 +517,10 @@ export function Timeline({
   const handleTimelineScroll = useCallback(() => {
     const canvas = timelineCanvasRef.current
     if (!canvas) return
+    if (restoringTimelineScrollRef.current) {
+      updateTimelineViewport()
+      return
+    }
     const previousScrollLeft = lastTimelineScrollLeftRef.current
     lastTimelineScrollLeftRef.current = canvas.scrollLeft
     scheduleTimelineViewportUpdate()
@@ -744,15 +786,9 @@ export function Timeline({
     setScrubbingTimeline(false)
     setPlayheadAnchorRatio(defaultPlayheadAnchorRatio)
     const canvas = timelineCanvasRef.current
-    if (canvas && Math.abs(canvas.scrollLeft) > 0.25) {
-      timelineInteractionModeRef.current = 'FOLLOWING'
-      programmaticScrollTargetRef.current = 0
-      lastTimelineScrollLeftRef.current = 0
-      canvas.scrollLeft = 0
-    } else {
-      timelineInteractionModeRef.current = 'IDLE'
-      programmaticScrollTargetRef.current = null
-    }
+    timelineInteractionModeRef.current = 'IDLE'
+    programmaticScrollTargetRef.current = null
+    lastTimelineScrollLeftRef.current = canvas?.scrollLeft ?? 0
     displayedTimelineTimeRef.current = 0
     updatePlayheadVisual(0)
   }, [thumbnailSourceKey, updatePlayheadVisual])

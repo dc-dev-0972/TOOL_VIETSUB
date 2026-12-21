@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { BookOpenText, Save, ServerCog, ShieldCheck, Users } from 'lucide-react'
 import type { TranslationSettingsInfo } from '../types'
-import { SelectField, Toggle } from './Ui'
+import { OptionPickerField, Toggle } from './Ui'
 
 type TranslationSettingsEditorProps = {
   settings: TranslationSettingsInfo
@@ -74,7 +74,7 @@ export function TranslationSettingsEditor({
 
   return (
     <div className="translation-settings">
-      <SelectField
+      <OptionPickerField
         label="NHÀ CUNG CẤP"
         value={draft.provider}
         disabled={disabled}
@@ -83,25 +83,30 @@ export function TranslationSettingsEditor({
           : draft.provider === 'groq'
             ? 'Dùng Groq Free Tier; chỉ văn bản phụ đề và ngữ cảnh được gửi đi.'
             : 'Chỉ văn bản phụ đề và ngữ cảnh được gửi tới nhà cung cấp.'}
-        onChange={(event) => chooseProvider(event.target.value as TranslationSettingsInfo['provider'])}
-      >
-        <option value="local">Local · Riêng tư</option>
-        <option value="openai">OpenAI · Dịch có ngữ cảnh</option>
-        <option value="gemini">Gemini · Ngữ cảnh dài</option>
-        <option value="deepseek">DeepSeek · Chi phí tối ưu</option>
-        <option value="groq">Groq · Free Tier tốc độ cao</option>
-      </SelectField>
+        dialogDescription="Chọn nơi xử lý bản dịch. Chế độ Local giữ văn bản hoàn toàn trên máy."
+        options={[
+          { value: 'local', label: 'Local', description: 'Chạy hoàn toàn trên máy, phù hợp chế độ riêng tư.', badge: 'RIÊNG TƯ' },
+          { value: 'openai', label: 'OpenAI', description: 'Dịch có ngữ cảnh qua Server quản lý.', badge: 'CLOUD' },
+          { value: 'gemini', label: 'Gemini', description: 'Phù hợp nội dung cần ngữ cảnh dài.', badge: 'CLOUD' },
+          { value: 'deepseek', label: 'DeepSeek', description: 'Tối ưu chi phí cho bản dịch cloud.', badge: 'CLOUD' },
+          { value: 'groq', label: 'Groq', description: 'Free Tier tốc độ cao cho bản dịch.', badge: 'FREE TIER' },
+        ]}
+        onChange={(value) => chooseProvider(value as TranslationSettingsInfo['provider'])}
+      />
 
-      <SelectField
+      <OptionPickerField
         label="CHẾ ĐỘ CHẤT LƯỢNG"
         value={draft.qualityMode}
         disabled={disabled || draft.provider === 'local'}
-        onChange={(event) => chooseQuality(event.target.value as TranslationSettingsInfo['qualityMode'])}
-      >
-        <option value="fast">Nhanh · Chi phí thấp</option>
-        <option value="balanced">Cân bằng · Khuyến nghị</option>
-        <option value="high">Chất lượng cao</option>
-      </SelectField>
+        helper={draft.provider === 'local' ? 'Local dùng model cố định tối ưu riêng cho ngôn ngữ nguồn.' : undefined}
+        dialogDescription="Chọn mức cân bằng giữa tốc độ, chi phí và chất lượng dịch."
+        options={[
+          { value: 'fast', label: 'Nhanh', description: 'Giảm chi phí và thời gian xử lý.', badge: 'CHI PHÍ THẤP' },
+          { value: 'balanced', label: 'Cân bằng', description: 'Lựa chọn phù hợp cho đa số video.', badge: 'KHUYẾN NGHỊ' },
+          { value: 'high', label: 'Chất lượng cao', description: 'Ưu tiên chất lượng và ngữ cảnh sâu.' },
+        ]}
+        onChange={(value) => chooseQuality(value as TranslationSettingsInfo['qualityMode'])}
+      />
 
       <label className="field-group">
         <span className="field-label">MODEL</span>

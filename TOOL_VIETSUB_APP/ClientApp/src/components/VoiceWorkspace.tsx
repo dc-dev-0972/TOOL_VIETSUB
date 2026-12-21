@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AudioLines, CheckCircle2, Cloud, Download, Gauge, HardDrive, KeyRound, Library, RefreshCw, Trash2, Users } from 'lucide-react'
 import type { AiStorageInfo, SubtitleSegment, VoiceSettingsInfo } from '../types'
+import { OptionPickerField } from './Ui'
 
 type VoiceWorkspaceProps = {
   mode: 'voice' | 'library'
@@ -142,19 +143,24 @@ export function VoiceWorkspace({
             <HardDrive size={18} />
             <div><strong>Giọng mặc định</strong><small>Dùng cho các câu chưa được phân vai.</small></div>
           </div>
-          <label className="voice-field">
-            <span>Giọng của dự án</span>
-            <select
+          <div className="voice-field">
+            <OptionPickerField
+              label="Giọng của dự án"
               value={defaultVoiceId}
               disabled={busy}
-              onChange={(event) => setDefaultVoiceId(event.target.value)}
-            >
-              {settings.voices.map((voice) => (
-                <option key={voice.voiceId} value={voice.voiceId}>
-                  {voice.displayName} · {voice.gender} · {voice.region} · {voice.style}
-                </option>
-              ))}
-            </select>
+              dialogTitle="Chọn giọng mặc định"
+              dialogDescription="Giọng này sẽ dùng cho các câu chưa được phân vai riêng."
+              searchable={settings.voices.length > 8}
+              searchPlaceholder="Tìm giọng mặc định..."
+              options={settings.voices.map((voice) => ({
+                value: voice.voiceId,
+                label: voice.displayName,
+                description: `${voice.gender} · ${voice.region}`,
+                meta: voice.style,
+                badge: voice.isCloud ? 'CLOUD' : 'LOCAL',
+              }))}
+              onChange={setDefaultVoiceId}
+            />
             {selectedVoice?.requiresInstall && !selectedVoice.installed ? (
               <small className="voice-install-note">
                 {selectedVoice.installState === 'REPAIR_REQUIRED'
@@ -165,7 +171,7 @@ export function VoiceWorkspace({
             {selectedVoice?.isCloud ? (
               <small className="voice-install-note">Giọng online dùng API key FPT.AI và không tải model về máy.</small>
             ) : null}
-          </label>
+          </div>
 
           <div className="voice-timeline-policy">
             <Gauge size={17} />
@@ -231,22 +237,32 @@ export function VoiceWorkspace({
           {speakers.length ? (
             <div className="speaker-voice-list">
               {speakers.map((speaker) => (
-                <label key={speaker} className="speaker-voice-row">
+                <div key={speaker} className="speaker-voice-row">
                   <span>{speaker}</span>
-                  <select
+                  <OptionPickerField
+                    label={`Giọng của ${speaker}`}
                     value={speakerVoiceIds[speaker] ?? ''}
                     disabled={busy}
-                    onChange={(event) => setSpeakerVoiceIds((current) => ({
+                    dialogTitle={`Chọn giọng cho ${speaker}`}
+                    dialogDescription="Giọng này áp dụng cho tất cả câu của speaker khi chưa có giọng riêng."
+                    searchable={settings.voices.length > 8}
+                    searchPlaceholder="Tìm giọng theo speaker..."
+                    options={[
+                      { value: '', label: 'Theo giọng mặc định', description: 'Dùng giọng mặc định của dự án.', badge: 'MẶC ĐỊNH' },
+                      ...settings.voices.map((voice) => ({
+                        value: voice.voiceId,
+                        label: voice.displayName,
+                        description: `${voice.gender} · ${voice.region}`,
+                        meta: voice.style,
+                        badge: voice.isCloud ? 'CLOUD' : 'LOCAL',
+                      })),
+                    ]}
+                    onChange={(value) => setSpeakerVoiceIds((current) => ({
                       ...current,
-                      [speaker]: event.target.value,
+                      [speaker]: value,
                     }))}
-                  >
-                    <option value="">Theo giọng mặc định</option>
-                    {settings.voices.map((voice) => (
-                      <option key={voice.voiceId} value={voice.voiceId}>{voice.displayName}</option>
-                    ))}
-                  </select>
-                </label>
+                  />
+                </div>
               ))}
             </div>
           ) : <p className="voice-empty-note">Chưa có speaker trong danh sách phụ đề.</p>}

@@ -17,12 +17,26 @@ import {
 } from 'lucide-react'
 import { formatClock } from '../lib/format'
 import { getVirtualRowRange, updateVirtualViewport } from '../lib/longFormVirtualization'
+import {
+  createPanelViewKey,
+  readPanelViewState,
+  usePanelViewStateCapture,
+  usePersistentScrollPosition,
+  writePanelViewState,
+} from '../lib/panelViewState'
 import type { SubtitleSegment, SubtitleTrackInfo, VoiceInfo } from '../types'
-import { IconButton, SegmentTab } from './Ui'
+import { IconButton, OptionPickerField, SegmentTab } from './Ui'
 
 type Filter = 'all' | 'untranslated' | 'review' | 'missing-audio' | 'invalid-translation' | 'voice-timing'
 
+type SubtitleViewState = {
+  tab: 'subtitles' | 'properties'
+  filter: Filter
+  query: string
+}
+
 type SubtitlePanelProps = {
+  projectKey?: string
   segments: SubtitleSegment[]
   tracks: SubtitleTrackInfo[]
   activeTrackId: string | null
@@ -47,6 +61,7 @@ const statusLabels: Record<SubtitleSegment['status'], string> = {
 }
 
 export function SubtitlePanel({
+  projectKey = 'workspace',
   segments,
   tracks,
   activeTrackId,
@@ -62,14 +77,49 @@ export function SubtitlePanel({
   voices,
   onUpdateVoice,
 }: SubtitlePanelProps) {
-  const [tab, setTab] = useState<'subtitles' | 'properties'>('subtitles')
-  const [filter, setFilter] = useState<Filter>('all')
-  const [query, setQuery] = useState('')
+  const subtitleViewKey = createPanelViewKey('subtitles', projectKey)
+  const initialViewState = readPanelViewState<Partial<SubtitleViewState>>(subtitleViewKey, {})
+  const [tab, setTab] = useState<'subtitles' | 'properties'>(initialViewState.tab ?? 'subtitles')
+  const [filter, setFilter] = useState<Filter>(initialViewState.filter ?? 'all')
+  const [query, setQuery] = useState(initialViewState.query ?? '')
   const [draftOriginal, setDraftOriginal] = useState('')
   const [draftTranslated, setDraftTranslated] = useState('')
   const [draftSpeaker, setDraftSpeaker] = useState('speaker_1')
   const [draftVoiceId, setDraftVoiceId] = useState('')
   const subtitleBodyRef = useRef<HTMLDivElement>(null)
+  const filterTabsRef = useRef<HTMLDivElement>(null)
+  const propertiesPanelRef = useRef<HTMLDivElement>(null)
+  const filterTabsScrollKey = createPanelViewKey('subtitles', projectKey, `filter-tabs:${tab}`)
+  const propertiesScrollKey = createPanelViewKey('subtitles', projectKey, `properties:${tab}`)
+  const subtitleListScrollKey = createPanelViewKey(
+    'subtitles',
+    projectKey,
+    `list:${filter}:${query.trim().toLocaleLowerCase('vi')}`,
+  )
+
+  usePersistentScrollPosition(
+    filterTabsRef,
+    filterTabsScrollKey,
+    'left',
+  )
+  usePersistentScrollPosition(propertiesPanelRef, propertiesScrollKey)
+
+  usePanelViewStateCapture(() => {
+    writePanelViewState(subtitleViewKey, { tab, filter, query } satisfies SubtitleViewState)
+    if (subtitleBodyRef.current) {
+      writePanelViewState(subtitleListScrollKey, subtitleBodyRef.current.scrollTop)
+    }
+    if (filterTabsRef.current) {
+      writePanelViewState(filterTabsScrollKey, filterTabsRef.current.scrollLeft)
+    }
+    if (propertiesPanelRef.current) {
+      writePanelViewState(propertiesScrollKey, propertiesPanelRef.current.scrollTop)
+    }
+  })
+
+  useEffect(() => {
+    writePanelViewState(subtitleViewKey, { tab, filter, query } satisfies SubtitleViewState)
+  }, [filter, query, subtitleViewKey, tab])
 
   const visibleSegments = useMemo(() => {
     const normalizedQuery = query.trim().toLocaleLowerCase('vi')
@@ -167,19 +217,27 @@ export function SubtitlePanel({
 
       {activeTrack ? (
         <div className="subtitle-track-switcher">
-          <label htmlFor="active-subtitle-track">Nguồn phụ đề đang dùng</label>
-          <select
-            id="active-subtitle-track"
+          <OptionPickerField
+            label="Nguồn phụ đề đang dùng"
             value={activeTrack.trackId}
             disabled={busy || tracks.length < 2}
-            onChange={(event) => onActivateTrack(event.target.value)}
-          >
-            {tracks.map((track) => (
-              <option key={track.trackId} value={track.trackId}>
-                {track.displayName} · {track.translatedCount}/{track.cueCount} đã dịch
-              </option>
-            ))}
-          </select>
+            dialogTitle="Chọn nguồn phụ đề"
+            dialogDescription="Chọn track sẽ được dùng cho dịch, chỉnh sửa và tạo giọng."
+            options={tracks.map((track) => ({
+              value: track.trackId,
+              label: track.displayName,
+              description: `${track.translatedCount}/${track.cueCount} câu đã dịch`,
+              meta: `${track.voicedCueCount}/${track.cueCount} câu đã có giọng`,
+              badge: track.source === 'PADDLE_OCR_LOCAL'
+                ? 'OCR'
+                : track.source === 'WHISPER_LOCAL'
+                  ? 'WHISPER'
+                  : track.source === 'IMPORTED_SRT'
+                    ? 'SRT'
+                    : undefined,
+            }))}
+            onChange={onActivateTrack}
+          />
           <small>
             Bản dịch {activeTrack.translatedCount}/{activeTrack.cueCount} · Giọng {activeTrack.voicedCueCount}/{activeTrack.cueCount}
           </small>
@@ -269,6 +327,7 @@ export function SubtitlePanel({
           </div>
 
           <div
+            ref={filterTabsRef}
             className="filter-tabs"
             role="group"
             aria-label="Lọc phụ đề"
@@ -325,13 +384,13 @@ export function SubtitlePanel({
             segments={visibleSegments}
             totalSegmentCount={segments.length}
             selectedId={selectedId}
-            resetKey={`${filter}:${query}`}
             scrollHostRef={subtitleBodyRef}
+            scrollStorageKey={subtitleListScrollKey}
             onSelect={onSelect}
           />
         </div>
       ) : (
-        <div className="properties-panel">
+        <div ref={propertiesPanelRef} className="properties-panel">
           {selectedSegment ? (
             <>
               <div className="properties-title">
@@ -390,26 +449,33 @@ export function SubtitlePanel({
                   onChange={(event) => setDraftSpeaker(event.target.value)}
                 />
               </label>
-              <label>
-                <span>Giọng đọc riêng</span>
-                <select
+              <div className="properties-panel__voice-field">
+                <OptionPickerField
+                  label="Giọng đọc riêng"
                   value={draftVoiceId}
                   disabled={busy || voices.length === 0}
-                  onChange={(event) => setDraftVoiceId(event.target.value)}
-                >
-                  <option value="">Theo phân vai / mặc định</option>
-                  {voices.map((voice) => (
-                    <option key={voice.voiceId} value={voice.voiceId}>
-                      {voice.displayName} · {voice.gender} · {voice.region}
-                    </option>
-                  ))}
-                </select>
+                  dialogTitle="Chọn giọng đọc riêng"
+                  dialogDescription="Giọng riêng sẽ được ưu tiên cho câu này trước giọng nhân vật và giọng mặc định."
+                  searchable={voices.length > 8}
+                  searchPlaceholder="Tìm giọng đọc..."
+                  options={[
+                    { value: '', label: 'Theo phân vai / mặc định', description: 'Dùng giọng đã cấu hình cho speaker hoặc dự án.', badge: 'MẶC ĐỊNH' },
+                    ...voices.map((voice) => ({
+                      value: voice.voiceId,
+                      label: voice.displayName,
+                      description: `${voice.gender} · ${voice.region}`,
+                      meta: voice.style,
+                      badge: voice.isCloud ? 'CLOUD' : 'LOCAL',
+                    })),
+                  ]}
+                  onChange={setDraftVoiceId}
+                />
                 {selectedSegment.resolvedVoiceId ? (
                   <small>Đang áp dụng: {voices.find((voice) => (
                     voice.voiceId === selectedSegment.resolvedVoiceId
                   ))?.displayName ?? selectedSegment.resolvedVoiceId}</small>
                 ) : null}
-              </label>
+              </div>
               <button
                 type="button"
                 className="save-segment-button save-segment-button--secondary"
@@ -454,8 +520,8 @@ type VirtualizedSubtitleListProps = {
   segments: SubtitleSegment[]
   totalSegmentCount: number
   selectedId: number | null
-  resetKey: string
   scrollHostRef: RefObject<HTMLDivElement | null>
+  scrollStorageKey: string
   onSelect: (id: number) => void
 }
 
@@ -463,8 +529,8 @@ function VirtualizedSubtitleList({
   segments,
   totalSegmentCount,
   selectedId,
-  resetKey,
   scrollHostRef,
+  scrollStorageKey,
   onSelect,
 }: VirtualizedSubtitleListProps) {
   const [viewport, setViewport] = useState({ scrollTop: 0, height: 600 })
@@ -472,6 +538,8 @@ function VirtualizedSubtitleList({
   const animationFrameRef = useRef<number | null>(null)
   const pendingScrollTopRef = useRef(0)
   const previousSelectedIdRef = useRef<number | null>(selectedId)
+
+  usePersistentScrollPosition(scrollHostRef, scrollStorageKey)
 
   const scheduleMeasurement = useCallback((scrollTop?: number) => {
     const list = listRef.current
@@ -513,13 +581,6 @@ function VirtualizedSubtitleList({
       }
     }
   }, [scheduleMeasurement])
-
-  useEffect(() => {
-    const scrollHost = scrollHostRef.current
-    if (!scrollHost) return
-    scrollHost.scrollTop = 0
-    scheduleMeasurement(0)
-  }, [resetKey, scheduleMeasurement, scrollHostRef])
 
   useEffect(() => {
     const list = listRef.current

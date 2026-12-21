@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using TOOL_VIETSUB_APP.Jobs;
+using TOOL_VIETSUB_APP.Media;
 
 namespace TOOL_VIETSUB_APP.Core;
 
@@ -87,14 +89,36 @@ public sealed class ProjectWorkspaceService
     public async Task<ProjectManifest> RenameAsync(
         Guid projectId,
         string name,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        await RenameCoreAsync(projectId, expectedOwnerUserId: null, name, cancellationToken);
+
+    public async Task<ProjectManifest> RenameOwnedAsync(
+        Guid projectId,
+        Guid ownerUserId,
+        string name,
+        CancellationToken cancellationToken = default) =>
+        await RenameCoreAsync(projectId, ownerUserId, name, cancellationToken);
+
+    private async Task<ProjectManifest> RenameCoreAsync(
+        Guid projectId,
+        Guid? expectedOwnerUserId,
+        string name,
+        CancellationToken cancellationToken)
     {
         var projectLock = _projectLocks.GetOrAdd(projectId, _ => new SemaphoreSlim(1, 1));
         await projectLock.WaitAsync(cancellationToken);
         try
         {
-            var manifest = await LoadBestManifestAsync(projectId, cancellationToken)
+            var manifest = await LoadBestManifestAsync(
+                projectId,
+                cancellationToken,
+                loadSubtitles: false)
                 ?? throw new FileNotFoundException("Không tìm thấy dự án.");
+            if (expectedOwnerUserId is Guid ownerId && manifest.OwnerUserId != ownerId)
+            {
+                throw new UnauthorizedAccessException("Dự án không thuộc tài khoản đang đăng nhập.");
+            }
+
             manifest.Name = NormalizeName(name);
             await SaveCoreAsync(manifest, cancellationToken);
             return manifest;
@@ -103,6 +127,116 @@ public sealed class ProjectWorkspaceService
         {
             projectLock.Release();
         }
+    }
+
+    public async Task DeleteAsync(
+        Guid projectId,
+        Guid ownerUserId,
+        CancellationToken cancellationToken = default)
+    {
+        if (ownerUserId == Guid.Empty)
+        {
+            throw new ArgumentException("Tài khoản sở hữu dự án không hợp lệ.", nameof(ownerUserId));
+        }
+
+        var projectLock = _projectLocks.GetOrAdd(projectId, _ => new SemaphoreSlim(1, 1));
+        await projectLock.WaitAsync(cancellationToken);
+        try
+        {
+            var manifest = await LoadBestManifestAsync(
+                projectId,
+                cancellationToken,
+                loadSubtitles: false)
+                ?? throw new FileNotFoundException("Không tìm thấy dự án.");
+            if (manifest.OwnerUserId != ownerUserId)
+            {
+                throw new UnauthorizedAccessException("Dự án không thuộc tài khoản đang đăng nhập.");
+            }
+
+            using (AcquireExclusiveLock(projectId))
+            {
+                // Verify no other TOOL VIETSUB instance holds this workspace before deleting it.
+            }
+
+            var directory = _paths.GetProjectDirectory(projectId);
+            if (!Directory.Exists(directory))
+            {
+                return;
+            }
+
+            Exception? lastException = null;
+            for (var attempt = 0; attempt < ManifestPublishRetryDelays.Length; attempt++)
+            {
+                try
+                {
+                    Directory.Delete(directory, recursive: true);
+                    lastException = null;
+                    break;
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    lastException = exception;
+                    await Task.Delay(ManifestPublishRetryDelays[attempt], cancellationToken);
+                }
+            }
+
+            if (lastException is not null && Directory.Exists(directory))
+            {
+                throw new InvalidOperationException(
+                    "Không thể xóa thư mục dự án vì tệp đang được sử dụng bởi tiến trình khác.",
+                    lastException);
+            }
+        }
+        finally
+        {
+            projectLock.Release();
+        }
+    }
+
+    public async Task<(string DirectoryPath, string? FileToSelectPath)> ResolveOpenTargetAsync(
+        Guid projectId,
+        Guid ownerUserId,
+        bool preferExport,
+        CancellationToken cancellationToken = default)
+    {
+        var projectLock = _projectLocks.GetOrAdd(projectId, _ => new SemaphoreSlim(1, 1));
+        await projectLock.WaitAsync(cancellationToken);
+        ProjectManifest? manifest;
+        try
+        {
+            manifest = await LoadBestManifestAsync(
+                projectId,
+                cancellationToken,
+                loadSubtitles: false);
+        }
+        finally
+        {
+            projectLock.Release();
+        }
+
+        if (manifest is null)
+        {
+            throw new FileNotFoundException("Không tìm thấy dự án.");
+        }
+
+        if (manifest.OwnerUserId != ownerUserId)
+        {
+            throw new UnauthorizedAccessException("Dự án không thuộc tài khoản đang đăng nhập.");
+        }
+
+        var directory = _paths.GetProjectDirectory(projectId);
+        Directory.CreateDirectory(directory);
+        if (preferExport)
+        {
+            var exportPath = ResolveLatestExportPath(manifest);
+            if (!string.IsNullOrWhiteSpace(exportPath) && File.Exists(exportPath))
+            {
+                var exportDirectory = Path.GetDirectoryName(exportPath) ?? directory;
+                return (exportDirectory, exportPath);
+            }
+        }
+
+        return (directory, null);
     }
 
     public async Task SaveAsync(
@@ -167,17 +301,254 @@ public sealed class ProjectWorkspaceService
                 continue;
             }
 
+            var needsRecovery = !manifest.LastCleanShutdown;
+            var sourceVideo = manifest.SourceVideo;
+            var latestExportPath = ResolveLatestExportPath(manifest);
+            var workflowStage = ResolveWorkflowStage(manifest, needsRecovery, latestExportPath);
+            var thumbnailUrl = TryResolveExistingThumbnailUrl(sourceVideo?.Sha256);
+
             results.Add(new ProjectSummary(
                 manifest.ProjectId,
                 manifest.Name,
                 manifest.Status,
                 manifest.UpdatedAtUtc,
-                !manifest.LastCleanShutdown,
-                manifest.SourceVideo?.FileName,
-                manifest.SourceVideo?.Metadata.DurationSeconds));
+                needsRecovery,
+                sourceVideo?.FileName,
+                sourceVideo?.Metadata.DurationSeconds,
+                sourceVideo is { Metadata.Width: > 0 } ? sourceVideo.Metadata.Width : null,
+                sourceVideo is { Metadata.Height: > 0 } ? sourceVideo.Metadata.Height : null,
+                sourceVideo?.Sha256,
+                workflowStage,
+                thumbnailUrl,
+                latestExportPath));
         }
 
         return results.OrderByDescending(item => item.UpdatedAtUtc).ToArray();
+    }
+
+    internal async Task<IReadOnlyList<ProjectCoverRequest>> ListCoverRequestsAsync(
+        Guid ownerUserId,
+        CancellationToken cancellationToken = default)
+    {
+        var results = new List<ProjectCoverRequest>();
+        if (!Directory.Exists(_paths.ProjectsDirectory))
+        {
+            return results;
+        }
+
+        foreach (var directory in Directory.EnumerateDirectories(_paths.ProjectsDirectory))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!Guid.TryParseExact(Path.GetFileName(directory), "N", out var projectId))
+            {
+                continue;
+            }
+
+            var projectLock = _projectLocks.GetOrAdd(projectId, _ => new SemaphoreSlim(1, 1));
+            await projectLock.WaitAsync(cancellationToken);
+            ProjectManifest? manifest;
+            try
+            {
+                manifest = await LoadBestManifestAsync(
+                    projectId,
+                    cancellationToken,
+                    loadSubtitles: false);
+            }
+            finally
+            {
+                projectLock.Release();
+            }
+
+            if (manifest is null
+                || manifest.OwnerUserId != ownerUserId
+                || manifest.SourceVideo is not { } source
+                || string.IsNullOrWhiteSpace(source.Sha256)
+                || source.Metadata.DurationSeconds <= 0)
+            {
+                continue;
+            }
+
+            var sourcePath = ResolveSourceVideoPath(manifest);
+            if (sourcePath is null)
+            {
+                continue;
+            }
+
+            results.Add(new ProjectCoverRequest(
+                manifest.ProjectId,
+                sourcePath,
+                source.Sha256,
+                source.Metadata.DurationSeconds));
+        }
+
+        return results;
+    }
+
+    internal string? ResolveSourceVideoPath(ProjectManifest manifest)
+    {
+        var source = manifest.SourceVideo;
+        if (source is null)
+        {
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(source.WorkspaceRelativePath))
+        {
+            try
+            {
+                var workspacePath = _paths.GetProjectPath(manifest.ProjectId, source.WorkspaceRelativePath);
+                if (File.Exists(workspacePath))
+                {
+                    return workspacePath;
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                // Ignore invalid legacy relative paths.
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(source.OriginalPath))
+        {
+            try
+            {
+                var originalPath = Path.GetFullPath(source.OriginalPath);
+                if (File.Exists(originalPath))
+                {
+                    return originalPath;
+                }
+            }
+            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                // Ignore unreadable legacy paths.
+            }
+        }
+
+        return null;
+    }
+
+    internal static string ResolveWorkflowStage(
+        ProjectManifest manifest,
+        bool needsRecovery,
+        string? latestExportPath = null)
+    {
+        if (needsRecovery)
+        {
+            return ProjectWorkflowStages.Recovery;
+        }
+
+        var hasCompletedExport = !string.IsNullOrWhiteSpace(latestExportPath)
+            || manifest.Jobs.Any(job =>
+                string.Equals(job.JobType, "EXPORT_VIDEO_LOCAL", StringComparison.OrdinalIgnoreCase)
+                && job.Status == LocalJobStatus.Completed);
+        if (hasCompletedExport)
+        {
+            return ProjectWorkflowStages.Exported;
+        }
+
+        var hasCompletedVoice = manifest.Jobs.Any(job =>
+                (string.Equals(job.JobType, "SYNTHESIZE_VOICE_LOCAL", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(job.JobType, "SYNTHESIZE_VOICE_CLOUD", StringComparison.OrdinalIgnoreCase))
+                && job.Status == LocalJobStatus.Completed)
+            || manifest.AudioTracks.Any(track =>
+                track.Role is "VOICE_TIMELINE" or "VOICE_CUE" or "VOICE_PHRASE");
+        if (hasCompletedVoice)
+        {
+            return ProjectWorkflowStages.Voiced;
+        }
+
+        var hasCompletedTranslation = manifest.Jobs.Any(job =>
+            (string.Equals(job.JobType, "TRANSLATE_LOCAL", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(job.JobType, "TRANSLATE_CLOUD", StringComparison.OrdinalIgnoreCase))
+            && job.Status == LocalJobStatus.Completed);
+        if (hasCompletedTranslation)
+        {
+            return ProjectWorkflowStages.Translated;
+        }
+
+        if (manifest.SourceVideo is not null || manifest.Jobs.Count > 0)
+        {
+            return ProjectWorkflowStages.Editing;
+        }
+
+        return ProjectWorkflowStages.Draft;
+    }
+
+    internal static string? ResolveLatestExportPath(ProjectManifest manifest)
+    {
+        for (var index = manifest.Jobs.Count - 1; index >= 0; index--)
+        {
+            var job = manifest.Jobs[index];
+            if (!string.Equals(job.JobType, "EXPORT_VIDEO_LOCAL", StringComparison.OrdinalIgnoreCase)
+                || job.Status != LocalJobStatus.Completed)
+            {
+                continue;
+            }
+
+            if (job.Parameters.TryGetValue(VideoExportJobExecutor.DestinationParameter, out var destination)
+                && !string.IsNullOrWhiteSpace(destination)
+                && File.Exists(destination))
+            {
+                return destination;
+            }
+        }
+
+        return null;
+    }
+
+    private string? TryResolveExistingThumbnailUrl(string? sourceSha256)
+    {
+        if (string.IsNullOrWhiteSpace(sourceSha256))
+        {
+            return null;
+        }
+
+        var trimmed = sourceSha256.Trim();
+        if (trimmed.Length != 64 || trimmed.AsSpan().IndexOfAnyExcept("0123456789abcdefABCDEF") >= 0)
+        {
+            return null;
+        }
+
+        var normalized = trimmed.ToLowerInvariant();
+        var coverPath = _paths.GetCachePath(
+            "project-covers",
+            $"v{ProjectCoverThumbnailService.ProfileVersion}",
+            $"{normalized}.jpg");
+        if (IsUsableCacheImage(coverPath))
+        {
+            return ProjectCoverThumbnailService.GetCoverUrl(normalized);
+        }
+
+        foreach (var index in new[] { 12, 8, 4, 0 })
+        {
+            var timelinePath = _paths.GetCachePath(
+                "timeline-thumbnails",
+                $"v{TimelineThumbnailService.ProfileVersion}",
+                normalized,
+                $"{index:D3}.jpg");
+            if (IsUsableCacheImage(timelinePath))
+            {
+                return TimelineThumbnailService.GetThumbnailUrl(normalized, index);
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsUsableCacheImage(string path)
+    {
+        try
+        {
+            return File.Exists(path) && new FileInfo(path).Length > 128;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     public FileStream AcquireExclusiveLock(Guid projectId)

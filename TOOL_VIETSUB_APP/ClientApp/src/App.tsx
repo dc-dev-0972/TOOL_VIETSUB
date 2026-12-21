@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   CSSProperties,
   KeyboardEvent as ReactKeyboardEvent,
@@ -14,6 +14,7 @@ import { EditorErrorBoundary } from './components/EditorErrorBoundary'
 import { DockablePanel, type DockablePanelId } from './components/DockablePanel'
 import { FfmpegSetupDialog } from './components/FfmpegSetupDialog'
 import { Header } from './components/Header'
+import { HomeWorkspace } from './components/HomeWorkspace'
 import { ImportProgress } from './components/ImportProgress'
 import { ImportVideoDialog } from './components/ImportVideoDialog'
 import { OcrRegionSelector } from './components/OcrRegionSelector'
@@ -28,6 +29,13 @@ import { VoiceSelectionDialog } from './components/VoiceSelectionDialog'
 import { VoiceWorkspace } from './components/VoiceWorkspace'
 import { demoSegments } from './data/mock'
 import { fitVerticalEditorLayout } from './lib/editorLayout'
+import {
+  countHomeFilterMatches,
+  filterAndSortHomeProjects,
+  type HomeFilter,
+  type HomeSort,
+  type HomeViewMode,
+} from './lib/homeProjects'
 import { hasNativeHost, postToHost, subscribeToHost } from './lib/host'
 import {
   PROJECT_HOST_UNAVAILABLE_MESSAGE,
@@ -122,6 +130,28 @@ const detachedPanelMode = (
 ) ? detachedPanelQuery as DockablePanelId : null
 const panelSyncChannelName = 'tool-vietsub:detached-panel-sync:v1'
 const layoutStorageKey = 'tool-vietsub:editor-layout:v1'
+const homeSortStorageKey = 'tool-vietsub:home-sort:v1'
+const homeViewModeStorageKey = 'tool-vietsub:home-view-mode:v1'
+
+function readHomeSort(): HomeSort {
+  try {
+    const saved = window.localStorage.getItem(homeSortStorageKey)
+    if (saved === 'newest' || saved === 'oldest' || saved === 'name' || saved === 'duration') {
+      return saved
+    }
+  } catch {
+    // Ignore storage read failures and fall back to default sort.
+  }
+  return 'newest'
+}
+
+function readHomeViewMode(): HomeViewMode {
+  try {
+    return window.localStorage.getItem(homeViewModeStorageKey) === 'list' ? 'list' : 'grid'
+  } catch {
+    return 'grid'
+  }
+}
 const resizerSize = 10
 const editorVerticalPadding = 20
 const minSettingsWidth = 250
@@ -377,20 +407,72 @@ const demoProjects: ProjectSummaryInfo[] = [
   {
     projectId: demoProject.projectId,
     name: demoProject.name,
-    status: 'READY',
-    updatedAtUtc: demoProject.updatedAtUtc,
+    status: 'COMPLETED',
+    updatedAtUtc: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
     needsRecovery: false,
     sourceFileName: demoVideo.fileName,
-    durationSeconds: demoVideo.durationSeconds,
+    durationSeconds: 522,
+    videoWidth: 1920,
+    videoHeight: 1080,
+    workflowStage: 'exported',
+  },
+  {
+    projectId: '3c600b0f-7852-415d-b771-409076b7b418',
+    name: 'Phim ngắn cổ trang · Tập 03',
+    status: 'READY',
+    updatedAtUtc: new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString(),
+    needsRecovery: false,
+    sourceFileName: 'co-trang-ep03.mp4',
+    durationSeconds: 860,
+    videoWidth: 1920,
+    videoHeight: 1080,
+    workflowStage: 'voiced',
+  },
+  {
+    projectId: '6d692710-2a4c-43ea-8e56-68c0837959e2',
+    name: 'Ẩm thực Tứ Xuyên đường phố',
+    status: 'READY',
+    updatedAtUtc: new Date(Date.now() - 26 * 60 * 60 * 1000).toISOString(),
+    needsRecovery: false,
+    sourceFileName: 'am-thuc-tu-xuyen.mp4',
+    durationSeconds: 375,
+    videoWidth: 1920,
+    videoHeight: 1080,
+    workflowStage: 'translated',
+  },
+  {
+    projectId: 'a2bc8921-1c0e-47a2-9e54-7152e129b76c',
+    name: 'Shorts du lịch Thượng Hải',
+    status: 'READY',
+    updatedAtUtc: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString(),
+    needsRecovery: false,
+    sourceFileName: 'thuong-hai-shorts.mp4',
+    durationSeconds: 58,
+    videoWidth: 1080,
+    videoHeight: 1920,
+    workflowStage: 'editing',
   },
   {
     projectId: 'af10d202-5df3-4142-bb02-9d1e86b01fb0',
-    name: 'Khóa học tiếng Hàn – Bài 03',
+    name: 'Khóa học tiếng Trung · Bài 05',
     status: 'PROCESSING',
-    updatedAtUtc: '2026-08-08T14:10:00Z',
+    updatedAtUtc: new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString(),
     needsRecovery: true,
-    sourceFileName: 'khoa-hoc-bai-03.mkv',
-    durationSeconds: 642,
+    sourceFileName: 'tieng-trung-05.mkv',
+    durationSeconds: 690,
+    videoWidth: 1920,
+    videoHeight: 1080,
+    workflowStage: 'recovery',
+  },
+  {
+    projectId: 'c42138e4-5c34-49d0-9438-0923f6e595e1',
+    name: 'Phim tài liệu thiên nhiên',
+    status: 'DRAFT',
+    updatedAtUtc: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString(),
+    needsRecovery: false,
+    sourceFileName: null,
+    durationSeconds: null,
+    workflowStage: 'draft',
   },
 ]
 
@@ -530,9 +612,38 @@ function App() {
   const [selectedSegmentId, setSelectedSegmentId] = useState<number | null>(
     demoMode ? demoSegments[0].id : null,
   )
-  const [activeNav, setActiveNav] = useState(
-    ['account', 'voice', 'library'].includes(initialView ?? '') ? initialView! : 'subtitle',
+  const [activeNav, setActiveNav] = useState(() => {
+    if (detachedPanelMode) return 'subtitle'
+    if (['home', 'subtitle', 'voice', 'library', 'account'].includes(initialView ?? '')) {
+      return initialView!
+    }
+    return 'home'
+  })
+  const [homeQuery, setHomeQuery] = useState('')
+  const [homeFilter, setHomeFilter] = useState<HomeFilter>('all')
+  const [homeSort, setHomeSort] = useState<HomeSort>(readHomeSort)
+  const [homeViewMode, setHomeViewMode] = useState<HomeViewMode>(readHomeViewMode)
+  const homeFilterCounts = useMemo(() => countHomeFilterMatches(projects), [projects])
+  const visibleHomeProjects = useMemo(
+    () => filterAndSortHomeProjects(projects, { query: homeQuery, filter: homeFilter, sort: homeSort }),
+    [projects, homeQuery, homeFilter, homeSort],
   )
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(homeSortStorageKey, homeSort)
+    } catch {
+      // Ignore storage write errors.
+    }
+  }, [homeSort])
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(homeViewModeStorageKey, homeViewMode)
+    } catch {
+      // Ignore storage write errors.
+    }
+  }, [homeViewMode])
   const [playing, setPlaying] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
   const [playbackActive, setPlaybackActive] = useState(false)
@@ -567,6 +678,7 @@ function App() {
   const purchaseSuccessOrder = useRef<string | null>(null)
   const purchaseAttempt = useRef<{ planCode: string, idempotencyKey: string } | null>(null)
   const currentProjectIdRef = useRef<string | null>(demoMode ? demoProject.projectId : null)
+  const openEditorOnProjectStateRef = useRef(false)
   const projectOperationWatchdogRef = useRef<ProjectOperationWatchdog | null>(null)
   const ocrPreviewRequestRef = useRef<string | null>(null)
   const ocrPreviewSequenceRef = useRef(0)
@@ -892,26 +1004,76 @@ function App() {
   }, [])
 
   const startProjectOperation = useCallback((
-    type: 'project:create' | 'project:open' | 'project:rename',
+    type: 'project:create' | 'project:open' | 'project:rename' | 'project:delete',
     payload: Record<string, unknown>,
   ) => {
     clearProjectOperationWatchdog()
     setProjectError(null)
+    if (type === 'project:create' || type === 'project:open') {
+      openEditorOnProjectStateRef.current = true
+    }
 
     if (!hasNativeHost()) {
       setProjectBusy(false)
+      if (type === 'project:open') {
+        const targetId = String(payload.projectId ?? '')
+        const matched = projects.find((item) => item.projectId === targetId)
+        if (matched) {
+          setCurrentProject((current) => ({
+            ...(current ?? demoProject),
+            projectId: matched.projectId,
+            name: matched.name,
+            status: matched.status,
+            updatedAtUtc: matched.updatedAtUtc,
+            needsRecovery: matched.needsRecovery,
+          }))
+          setActiveNav('subtitle')
+          setProjectDialogOpen(false)
+          return
+        }
+      }
+      if (type === 'project:rename') {
+        const targetId = String(payload.projectId ?? currentProject?.projectId ?? '')
+        const nextName = String(payload.name ?? '').trim()
+        if (targetId && nextName) {
+          setProjects((current) => current.map((item) => (
+            item.projectId === targetId ? { ...item, name: nextName } : item
+          )))
+          setCurrentProject((current) => current?.projectId === targetId
+            ? { ...current, name: nextName }
+            : current)
+          setProjectDialogOpen(false)
+          notify('Đã đổi tên dự án', `Dự án đã được đổi thành “${nextName}”.`, 'success')
+          return
+        }
+      }
+      if (type === 'project:delete') {
+        const targetId = String(payload.projectId ?? '')
+        if (targetId) {
+          setProjects((current) => current.filter((item) => item.projectId !== targetId))
+          if (currentProject?.projectId === targetId) {
+            setCurrentProject(null)
+            setVideo(null)
+            setSegments([])
+            setSelectedSegmentId(null)
+          }
+          notify('Đã xóa dự án', 'Dự án mẫu đã được xóa khỏi danh sách xem trước.', 'success')
+          return
+        }
+      }
       setProjectError(PROJECT_HOST_UNAVAILABLE_MESSAGE)
       return
     }
 
     setProjectBusy(true)
     projectOperationWatchdogRef.current?.arm(() => {
+      openEditorOnProjectStateRef.current = false
       setProjectBusy(false)
       setProjectError(PROJECT_OPERATION_TIMEOUT_MESSAGE)
       postToHost('project:recover')
     })
     postToHost(type, payload)
-  }, [clearProjectOperationWatchdog])
+  }, [clearProjectOperationWatchdog, currentProject?.projectId, notify, projects])
 
   const loadPurchasePlans = useCallback(() => {
     if (!hasNativeHost()) return
@@ -978,6 +1140,55 @@ function App() {
         setProjects(message.projects as ProjectSummaryInfo[])
       }
 
+      if (message.type === 'home:thumbnail:ready') {
+        const readyProjectId = String(message.projectId ?? '')
+        const readySha256 = String(message.sourceSha256 ?? '').toLowerCase()
+        const readyUrl = String(message.url ?? '')
+        if (readyUrl) {
+          setProjects((current) => current.map((project) => (
+            project.projectId === readyProjectId
+            || (readySha256 && project.sourceSha256?.toLowerCase() === readySha256)
+              ? { ...project, thumbnailUrl: readyUrl }
+              : project
+          )))
+        }
+      }
+
+      if (message.type === 'project:renamed') {
+        clearProjectOperationWatchdog()
+        setProjectBusy(false)
+        setProjectError(null)
+        setProjectDialogOpen(false)
+        const renamedName = String(message.name ?? '')
+        notify(
+          'Đã đổi tên dự án',
+          renamedName ? `Dự án đã được đổi thành “${renamedName}”.` : 'Tên dự án đã được cập nhật.',
+          'success',
+        )
+      }
+
+      if (message.type === 'project:deleted') {
+        clearProjectOperationWatchdog()
+        setProjectBusy(false)
+        setProjectError(null)
+        const deletedId = String(message.projectId ?? '')
+        const wasCurrent = message.wasCurrent === true
+        if (deletedId) {
+          setProjects((current) => current.filter((item) => item.projectId !== deletedId))
+        }
+        if (wasCurrent || (deletedId && currentProjectIdRef.current === deletedId)) {
+          currentProjectIdRef.current = null
+          setCurrentProject(null)
+          setVideo(null)
+          setSegments([])
+          setSelectedSegmentId(null)
+          setPlaying(false)
+          setPlaybackActive(false)
+          setCurrentTime(0)
+        }
+        notify('Đã xóa dự án', 'Dự án và dữ liệu tạm trong workspace đã được xóa an toàn.', 'success')
+      }
+
       if (message.type === 'project:busy') {
         setProjectBusy(true)
         setProjectError(null)
@@ -1008,6 +1219,10 @@ function App() {
         setProjectBusy(false)
         setProjectError(null)
         setProjectDialogOpen(false)
+        if (openEditorOnProjectStateRef.current) {
+          openEditorOnProjectStateRef.current = false
+          setActiveNav('subtitle')
+        }
         setSegments(project.subtitles ?? [])
         setSelectedSegmentId((current) => (
           project.subtitles?.some((segment) => segment.id === current)
@@ -1138,6 +1353,7 @@ function App() {
 
       if (message.type === 'project:idle') {
         clearProjectOperationWatchdog()
+        openEditorOnProjectStateRef.current = false
         setProjectBusy(false)
       }
 
@@ -1638,6 +1854,7 @@ function App() {
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
+      if (activeNav !== 'subtitle' || projectDialogOpen || importDialogOpen || ocrRegionSelectorOpen) return
       const target = event.target as HTMLElement | null
       const isTyping = target?.matches('input, textarea, select, [contenteditable="true"]')
 
@@ -2194,6 +2411,37 @@ function App() {
     )
   }
 
+  const handleNavChange = (nextNav: string) => {
+    if (nextNav === 'home') {
+      setPlaying(false)
+      setPlaybackActive(false)
+      if (hasNativeHost()) {
+        if (detachedPanelIds.size > 0) postToHost('panel:dock-all')
+        postToHost('project:list')
+      }
+    }
+    setActiveNav(nextNav)
+  }
+
+  const openNewProjectDialog = () => {
+    setProjectError(null)
+    setProjectDialogOpen(true)
+    if (hasNativeHost()) postToHost('project:list')
+  }
+
+  const createProjectWithVideo = (name?: string) => {
+    if (!hasNativeHost()) {
+      setProjectDialogOpen(false)
+      setActiveNav('subtitle')
+      fileInputRef.current?.click()
+      return
+    }
+    setProjectError(null)
+    setProjectDialogOpen(false)
+    openEditorOnProjectStateRef.current = true
+    postToHost('project:create-with-video', { name: name ?? '', mode: 'copy' })
+  }
+
   return (
     <div className="app-shell">
       <a className="skip-link" href="#editor-workspace">Đi tới vùng biên tập</a>
@@ -2204,12 +2452,26 @@ function App() {
         activeNav={activeNav}
         account={authState.account}
         currentProject={currentProject}
-        onNavChange={setActiveNav}
-        onOpenProjects={() => {
-          setProjectError(null)
-          setProjectDialogOpen(true)
-          if (hasNativeHost()) postToHost('project:list')
+        homeControls={{
+          query: homeQuery,
+          filter: homeFilter,
+          sort: homeSort,
+          viewMode: homeViewMode,
+          filterCounts: homeFilterCounts,
+          visibleCount: visibleHomeProjects.length,
+          onQueryChange: setHomeQuery,
+          onFilterChange: setHomeFilter,
+          onSortChange: setHomeSort,
+          onViewModeChange: setHomeViewMode,
+          onReset: () => {
+            setHomeQuery('')
+            setHomeFilter('all')
+            setHomeSort('newest')
+          },
         }}
+        onNavChange={handleNavChange}
+        onOpenProjects={openNewProjectDialog}
+        onCreateProject={openNewProjectDialog}
         onOpenVideo={openVideo}
         onExportVideo={() => {
           if (audioSettings.vietnameseVoiceEnabled && currentProject?.voicePlaybackStale) {
@@ -2237,7 +2499,41 @@ function App() {
         onNotify={notify}
       />
 
-      {activeNav === 'account' ? (
+      {activeNav === 'home' ? (
+        <HomeWorkspace
+          totalProjectCount={projects.length}
+          projects={visibleHomeProjects}
+          viewMode={homeViewMode}
+          currentProjectId={currentProject?.projectId ?? null}
+          busy={projectBusy}
+          onOpenProject={(projectId) => startProjectOperation('project:open', { projectId })}
+          onCreateProject={openNewProjectDialog}
+          onCreateProjectWithVideo={() => createProjectWithVideo()}
+          onRenameProject={(projectId, name) => startProjectOperation('project:rename', { projectId, name })}
+          onDeleteProject={(projectId) => startProjectOperation('project:delete', { projectId })}
+          onOpenProjectFolder={(projectId, target) => {
+            if (!hasNativeHost()) {
+              notify('Chỉ dùng trong ứng dụng', 'Mở thư mục hoạt động trên bản Windows desktop.', 'info')
+              return
+            }
+            postToHost('project:folder:open', { projectId, target })
+          }}
+          onResetFilters={() => {
+            setHomeQuery('')
+            setHomeFilter('all')
+            setHomeSort('newest')
+          }}
+          onDropVideo={(file) => {
+            if (hasNativeHost()) {
+              const baseName = file.name.replace(/\.[^.]+$/, '').trim()
+              createProjectWithVideo(baseName || undefined)
+              return
+            }
+            loadBrowserFile(file)
+            setActiveNav('subtitle')
+          }}
+        />
+      ) : activeNav === 'account' ? (
         <AccountView
           account={authState.account}
           entitlements={authState.entitlements}
@@ -2336,14 +2632,23 @@ function App() {
         <div ref={workspaceGridRef} className="workspace-grid" style={workspaceGridStyle}>
           <DockablePanel panelId="settings" title="Thiết lập" defaultWidth={520} defaultHeight={720} onDetachedChange={handlePanelDetachedChange}>
           <SettingsPanel
+            key={currentProject?.projectId ?? 'empty-project'}
+            projectKey={currentProject?.projectId ?? 'empty-project'}
             sourceLanguageCode={currentProject?.sourceLanguageCode ?? 'auto'}
             ocrLanguageCode={currentProject?.settings?.ocrLanguageCode ?? 'auto'}
             ocrRegion={ocrRegion}
             ocrProcessingProfile={currentProject?.settings?.ocrProcessingProfile ?? 'BALANCED'}
             translationSettings={currentProject?.settings?.translation ?? defaultTranslationSettings}
             subtitleCount={segments.length}
+            subtitleSpeakers={Array.from(new Set(
+              segments
+                .map((segment) => segment.speaker?.trim())
+                .filter((value): value is string => Boolean(value)),
+            )).sort((left, right) => left.localeCompare(right, 'vi'))}
             subtitleRemoval={subtitleRemoval}
             subtitleStyle={subtitleStyle}
+            voiceSettings={currentProject?.settings?.voice ?? null}
+            voicePreviewBusy={voicePreviewBusy}
             canPrepareAudio={Boolean(video?.hasAudio ?? video)}
             canRunOcr={Boolean(video)}
             audioJob={currentProject?.jobs
@@ -2383,6 +2688,9 @@ function App() {
             }}
             onSubtitleRemovalChange={updateSubtitleRemoval}
             onSubtitleStyleChange={updateSubtitleStyle}
+            onVoiceSettingsSave={updateVoiceSettings}
+            onVoiceInstall={installVoice}
+            onVoicePreview={(voiceId, speed) => previewFptVoice(voiceId, speed)}
             onSelectOcrRegion={openOcrRegionSelector}
             onPrepareAudio={() => {
               setJobBusy(true)
@@ -2494,6 +2802,7 @@ function App() {
           <DockablePanel panelId="subtitles" title="Phụ đề và thuộc tính" defaultWidth={560} defaultHeight={720} onDetachedChange={handlePanelDetachedChange}>
           <SubtitlePanel
             key={currentProject?.projectId ?? 'empty-project'}
+            projectKey={currentProject?.projectId ?? 'empty-project'}
             segments={segments}
             tracks={currentProject?.subtitleTracks ?? []}
             activeTrackId={currentProject?.activeSubtitleTrackId ?? null}
@@ -2557,6 +2866,8 @@ function App() {
 
         <DockablePanel panelId="timeline" title="Timeline" defaultWidth={1180} defaultHeight={460} onDetachedChange={handlePanelDetachedChange}>
         <Timeline
+          key={currentProject?.projectId ?? 'empty-project'}
+          projectKey={currentProject?.projectId ?? 'empty-project'}
           video={video}
           flipHorizontal={videoTransform.flipHorizontal}
           flipVertical={videoTransform.flipVertical}
@@ -2733,6 +3044,7 @@ function App() {
         onCreate={(name) => {
           startProjectOperation('project:create', { name })
         }}
+        onCreateWithVideo={createProjectWithVideo}
         onOpen={(projectId) => {
           startProjectOperation('project:open', { projectId })
         }}

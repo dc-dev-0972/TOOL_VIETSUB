@@ -127,7 +127,7 @@ public sealed class BilibiliChannelResolver(
             .ToArray();
     }
 
-    private JsonElement GetSuccessfulData(JsonElement root, string fallbackMessage)
+    private static JsonElement GetSuccessfulData(JsonElement root, string fallbackMessage)
     {
         var code = root.TryGetProperty("code", out var codeElement) && codeElement.TryGetInt32(out var value)
             ? value
@@ -149,11 +149,6 @@ public sealed class BilibiliChannelResolver(
         var publicMessage = errorCode == AppErrorCode.RateLimited
             ? "Bilibili đang giới hạn request quét kênh. Hãy chờ rồi thử lại."
             : string.IsNullOrWhiteSpace(message) ? fallbackMessage : message;
-        if (code is -412 or -352)
-        {
-            client.InvalidatePublicSession();
-        }
-
         throw new AppException(errorCode, publicMessage);
     }
 

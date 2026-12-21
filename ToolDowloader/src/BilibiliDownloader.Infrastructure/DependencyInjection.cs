@@ -55,6 +55,7 @@ public static class DependencyInjection
         services.AddSingleton<ISettingsService, SettingsService>();
         services.AddSingleton<IHistoryService, HistoryService>();
         services.AddSingleton<IChannelCatalogService, ChannelCatalogService>();
+        services.AddSingleton<IBilibiliRateLimitCoordinator, BilibiliRateLimitCoordinator>();
         services.AddSingleton<BilibiliPublicSessionState>();
         services.AddSingleton<IBilibiliUrlParser, BilibiliUrlParser>();
         services.AddSingleton<IBilibiliChannelUrlParser, BilibiliChannelUrlParser>();
@@ -86,7 +87,8 @@ public static class DependencyInjection
             serviceProvider.GetRequiredService<IHttpClientFactory>().CreateClient("BilibiliApi"),
             serviceProvider.GetRequiredService<IOptions<BilibiliOptions>>(),
             serviceProvider.GetRequiredService<ILogger<BilibiliClient>>(),
-            serviceProvider.GetRequiredService<BilibiliPublicSessionState>()));
+            serviceProvider.GetRequiredService<BilibiliPublicSessionState>(),
+            serviceProvider.GetRequiredService<IBilibiliRateLimitCoordinator>()));
         services.AddSingleton<IWbiSignatureService, WbiSignatureService>();
 
         services.AddHttpClient<IThumbnailService, ThumbnailService>(client =>

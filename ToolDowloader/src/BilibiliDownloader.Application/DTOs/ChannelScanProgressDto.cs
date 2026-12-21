@@ -11,6 +11,7 @@ public sealed record ChannelScanProgressDto
     public int VideosDiscovered { get; init; }
     public int PartsDiscovered { get; init; }
     public int NewItems { get; init; }
+    public TimeSpan? CooldownRemaining { get; init; }
     public string Message { get; init; } = string.Empty;
 }
 

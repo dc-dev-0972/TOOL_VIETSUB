@@ -13,4 +13,7 @@ public sealed class ChannelScanOptions
     public int MaximumRetries { get; set; } = 3;
     public int RetryBaseDelayMilliseconds { get; set; } = 1_000;
     public int RateLimitRetryBaseDelayMilliseconds { get; set; } = 15_000;
+    public int RateLimitCooldownFirstMinutes { get; set; } = 5;
+    public int RateLimitCooldownSecondMinutes { get; set; } = 15;
+    public int RateLimitCooldownMaximumMinutes { get; set; } = 30;
 }

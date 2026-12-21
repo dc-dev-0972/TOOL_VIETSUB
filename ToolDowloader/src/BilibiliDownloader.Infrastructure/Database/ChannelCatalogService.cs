@@ -60,7 +60,8 @@ public sealed class ChannelCatalogService(IDbContextFactory<AppDbContext> contex
         var session = await context.ChannelScanSessions
             .Where(item => item.ChannelId == channelId &&
                            item.Mode == mode &&
-                           item.Status == ChannelScanStatus.Interrupted)
+                           (item.Status == ChannelScanStatus.Interrupted ||
+                            item.Status == ChannelScanStatus.CoolingDown))
             .OrderByDescending(item => item.StartedAtUtc)
             .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -248,7 +249,8 @@ public sealed class ChannelCatalogService(IDbContextFactory<AppDbContext> contex
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var activeScans = await context.ChannelScanSessions
             .Where(item => item.Status == ChannelScanStatus.ResolvingChannel ||
-                           item.Status == ChannelScanStatus.Scanning)
+                           item.Status == ChannelScanStatus.Scanning ||
+                           item.Status == ChannelScanStatus.CoolingDown)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
         foreach (var scan in activeScans)

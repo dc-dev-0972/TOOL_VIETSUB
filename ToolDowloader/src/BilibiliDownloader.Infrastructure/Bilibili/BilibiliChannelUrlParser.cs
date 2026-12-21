@@ -19,7 +19,10 @@ public sealed class BilibiliChannelUrlParser : IBilibiliChannelUrlParser
             return BilibiliChannelInput.Invalid("Vui lòng nhập URL kênh hoặc UID Bilibili.");
         }
 
-        var value = input.Trim();
+        // Users commonly paste a URL copied from a chat message with a
+        // surrounding quote. Remove only boundary quotes; never alter the
+        // URL's interior so validation remains strict.
+        var value = input.Trim().Trim('"', '\'').Trim();
         if (TryParseChannelId(value, out var directId))
         {
             return Valid(directId);

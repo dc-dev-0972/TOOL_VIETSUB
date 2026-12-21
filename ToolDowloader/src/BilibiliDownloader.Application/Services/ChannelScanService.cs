@@ -1,3 +1,4 @@
+using System.Globalization;
 using BilibiliDownloader.Application.DTOs;
 using BilibiliDownloader.Application.Errors;
 using BilibiliDownloader.Application.Interfaces;
@@ -12,7 +13,8 @@ public sealed class ChannelScanService(
     IBilibiliChannelResolver channelResolver,
     IChannelCatalogService catalogService,
     ChannelScanPolicy policy,
-    ILogger<ChannelScanService> logger) : IChannelScanService
+    ILogger<ChannelScanService> logger,
+    IBilibiliRateLimitCoordinator? rateLimitCoordinator = null) : IChannelScanService
 {
     public async Task<ChannelScanResultDto> ScanAsync(
         string channelInput,
@@ -28,9 +30,11 @@ public sealed class ChannelScanService(
                 parsed.Error ?? "URL kênh Bilibili không hợp lệ.");
         }
 
-        var channelDto = await channelResolver
-            .ResolveChannelAsync(parsed, cancellationToken)
-            .ConfigureAwait(false);
+        var channelDto = await ExecuteWithRetryAsync(
+            () => channelResolver.ResolveChannelAsync(parsed, cancellationToken),
+            "thông tin kênh",
+            progress,
+            cancellationToken).ConfigureAwait(false);
         var channel = await catalogService
             .UpsertChannelAsync(channelDto, cancellationToken)
             .ConfigureAwait(false);
@@ -59,6 +63,7 @@ public sealed class ChannelScanService(
                         policy.PageSize,
                         cancellationToken),
                     $"trang {currentPage}",
+                    progress,
                     cancellationToken).ConfigureAwait(false);
                 totalPages = page.TotalItems > 0
                     ? Math.Max(1, (int)Math.Ceiling(page.TotalItems / (double)Math.Max(1, page.PageSize)))
@@ -76,6 +81,7 @@ public sealed class ChannelScanService(
                     var parts = await ExecuteWithRetryAsync(
                         () => channelResolver.GetVideoPartsAsync(video.Bvid, cancellationToken),
                         video.Bvid,
+                        progress,
                         cancellationToken).ConfigureAwait(false);
                     if (parts.Count == 0)
                     {
@@ -264,12 +270,34 @@ public sealed class ChannelScanService(
     private async Task<T> ExecuteWithRetryAsync<T>(
         Func<Task<T>> action,
         string operation,
+        IProgress<ChannelScanProgressDto>? progress,
         CancellationToken cancellationToken)
     {
         for (var attempt = 0; ; attempt++)
         {
             try
             {
+                if (rateLimitCoordinator is not null)
+                {
+                    var cooldownProgress = new Progress<TimeSpan>(remaining =>
+                    {
+                        if (remaining <= TimeSpan.Zero)
+                        {
+                            return;
+                        }
+
+                        progress?.Report(new ChannelScanProgressDto
+                        {
+                            Status = ChannelScanStatus.CoolingDown,
+                            CooldownRemaining = remaining,
+                            Message = $"Bilibili đang giới hạn request · tạm dừng còn {FormatRemaining(remaining)}"
+                        });
+                    });
+                    await rateLimitCoordinator
+                        .WaitIfNeededAsync(cooldownProgress, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+
                 return await action().ConfigureAwait(false);
             }
             catch (AppException exception) when (
@@ -281,6 +309,19 @@ public sealed class ChannelScanService(
                 var baseDelayMilliseconds = exception.Code == AppErrorCode.RateLimited
                     ? policy.RateLimitRetryBaseDelayMilliseconds
                     : policy.RetryBaseDelayMilliseconds;
+                if (exception.Code == AppErrorCode.RateLimited && rateLimitCoordinator is not null)
+                {
+                    // BilibiliClient has persisted the IP-wide cooldown. The
+                    // next loop waits on it; don't rotate the fingerprint or
+                    // add a short delay that would immediately hit the limit.
+                    logger.LogWarning(
+                        "Bilibili rate limit received for {Operation}; waiting for global cooldown before retry {Attempt}/{MaximumAttempts}",
+                        operation,
+                        attempt + 1,
+                        policy.MaximumRetries);
+                    continue;
+                }
+
                 var delayMilliseconds = Math.Min(
                     60_000,
                     baseDelayMilliseconds * Math.Pow(2, attempt)) +
@@ -296,4 +337,8 @@ public sealed class ChannelScanService(
             }
         }
     }
+
+    private static string FormatRemaining(TimeSpan remaining) => remaining >= TimeSpan.FromHours(1)
+        ? remaining.ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture)
+        : remaining.ToString(@"mm\:ss", CultureInfo.InvariantCulture);
 }

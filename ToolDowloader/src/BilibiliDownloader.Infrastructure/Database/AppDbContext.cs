@@ -12,6 +12,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<ChannelCatalogItem> ChannelCatalogItems => Set<ChannelCatalogItem>();
     public DbSet<ChannelDownloadPlan> ChannelDownloadPlans => Set<ChannelDownloadPlan>();
     public DbSet<ChannelDownloadPlanItem> ChannelDownloadPlanItems => Set<ChannelDownloadPlanItem>();
+    public DbSet<BilibiliRateLimitState> BilibiliRateLimitStates => Set<BilibiliRateLimitState>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -99,5 +100,12 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             .WithMany()
             .HasForeignKey(item => item.CatalogItemId)
             .OnDelete(DeleteBehavior.Restrict);
+
+        var rateLimit = modelBuilder.Entity<BilibiliRateLimitState>();
+        rateLimit.ToTable("BilibiliRateLimitStates");
+        rateLimit.HasKey(item => item.Id);
+        rateLimit.Property(item => item.CooldownUntilUtc);
+        rateLimit.Property(item => item.LastRateLimitedAtUtc);
+        rateLimit.Property(item => item.UpdatedAtUtc).IsRequired();
     }
 }

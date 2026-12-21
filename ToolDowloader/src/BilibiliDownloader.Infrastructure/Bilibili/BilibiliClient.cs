@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using BilibiliDownloader.Application.Errors;
+using BilibiliDownloader.Application.Interfaces;
 using BilibiliDownloader.Domain.Enums;
 using BilibiliDownloader.Infrastructure.Configuration;
 using Microsoft.Extensions.Logging;
@@ -25,10 +26,12 @@ public sealed class BilibiliClient(
     HttpClient httpClient,
     IOptions<BilibiliOptions> options,
     ILogger<BilibiliClient> logger,
-    BilibiliPublicSessionState? publicSessionState = null)
+    BilibiliPublicSessionState? publicSessionState = null,
+    IBilibiliRateLimitCoordinator? rateLimitCoordinator = null)
 {
     private readonly BilibiliPublicSessionState _publicSessionState =
         publicSessionState ?? new BilibiliPublicSessionState();
+    private readonly IBilibiliRateLimitCoordinator? _rateLimitCoordinator = rateLimitCoordinator;
 
     public Task<JsonDocument> GetVideoViewAsync(string bvid, CancellationToken cancellationToken) =>
         GetJsonAsync($"x/web-interface/view?bvid={Uri.EscapeDataString(bvid)}", cancellationToken);
@@ -83,6 +86,13 @@ public sealed class BilibiliClient(
     {
         try
         {
+            if (_rateLimitCoordinator is not null)
+            {
+                await _rateLimitCoordinator
+                    .WaitIfNeededAsync(cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             using var request = new HttpRequestMessage(HttpMethod.Get, relativeUri);
             if (referrer is not null)
             {
@@ -101,7 +111,13 @@ public sealed class BilibiliClient(
 
             if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.PreconditionFailed)
             {
-                InvalidatePublicSession();
+                if (_rateLimitCoordinator is not null)
+                {
+                    await _rateLimitCoordinator
+                        .RegisterRateLimitAsync(CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+
                 throw new AppException(
                     AppErrorCode.RateLimited,
                     "Bilibili đang giới hạn request. Hãy chờ rồi thử lại.");
@@ -122,7 +138,15 @@ public sealed class BilibiliClient(
 
             await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
             using var limited = new LimitedReadStream(stream, maximumBytes);
-            return await JsonDocument.ParseAsync(limited, cancellationToken: cancellationToken).ConfigureAwait(false);
+            var document = await JsonDocument.ParseAsync(limited, cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (_rateLimitCoordinator is not null)
+            {
+                await _rateLimitCoordinator
+                    .RegisterSuccessAsync(CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+
+            return document;
         }
         catch (AppException)
         {

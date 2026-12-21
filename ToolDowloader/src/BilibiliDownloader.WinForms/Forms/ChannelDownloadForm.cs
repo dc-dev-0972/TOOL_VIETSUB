@@ -39,6 +39,7 @@ public sealed class ChannelDownloadForm : Form
     private CancellationTokenSource? _scanCancellation;
     private bool _loadingChannels;
     private bool _scanImmediately;
+    private bool _isClosing;
 
     public ChannelDownloadForm(
         IChannelScanService scanService,
@@ -84,14 +85,25 @@ public sealed class ChannelDownloadForm : Form
         catch (Exception exception)
         {
             _logger.LogError(exception, "Unable to initialize the channel download window");
+            if (_isClosing || IsDisposed || Disposing || !IsHandleCreated)
+            {
+                return;
+            }
             ErrorDialog.Show(this, exception, "Không thể mở tính năng tải theo kênh.");
         }
     }
 
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        _isClosing = true;
+        _scanCancellation?.Cancel();
+        base.OnFormClosing(e);
+    }
+
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        _isClosing = true;
         _scanCancellation?.Cancel();
-        _scanCancellation?.Dispose();
         _filterTimer.Dispose();
         _downloadCoordinator.PlanChanged -= DownloadCoordinatorPlanChanged;
         base.OnFormClosed(e);
@@ -327,6 +339,11 @@ public sealed class ChannelDownloadForm : Form
             var mode = (_scanMode.SelectedItem as ScanModeChoice)?.Mode ?? ChannelScanMode.Full;
             var progress = new Progress<ChannelScanProgressDto>(value =>
             {
+                if (_isClosing || IsDisposed || Disposing || !IsHandleCreated)
+                {
+                    return;
+                }
+
                 _statusLabel.Text = value.Message;
                 _progressBar.Style = value.TotalPages > 0
                     ? ProgressBarStyle.Continuous
@@ -347,19 +364,31 @@ public sealed class ChannelDownloadForm : Form
         }
         catch (OperationCanceledException)
         {
+            if (_isClosing || IsDisposed || Disposing)
+            {
+                return;
+            }
             _statusLabel.Text = "Đã dừng quét kênh.";
         }
         catch (Exception exception)
         {
             _logger.LogError(exception, "Channel scan failed from UI");
+            if (_isClosing || IsDisposed || Disposing || !IsHandleCreated)
+            {
+                return;
+            }
             ErrorDialog.Show(this, exception, "Không thể quét kênh Bilibili.");
             _statusLabel.Text = "Quét kênh thất bại.";
         }
         finally
         {
-            _scanCancellation.Dispose();
+            var cancellation = _scanCancellation;
             _scanCancellation = null;
-            SetScanBusy(false);
+            cancellation?.Dispose();
+            if (!_isClosing && !IsDisposed && !Disposing)
+            {
+                SetScanBusy(false);
+            }
         }
     }
 

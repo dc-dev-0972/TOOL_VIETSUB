@@ -9,6 +9,8 @@ public sealed class BilibiliChannelUrlParserTests
     [Theory]
     [InlineData("2")]
     [InlineData("  123456  ")]
+    [InlineData("'https://space.bilibili.com/3707036023916721'")]
+    [InlineData("\"https://space.bilibili.com/3707036023916721\"")]
     [InlineData("https://space.bilibili.com/2")]
     [InlineData("https://space.bilibili.com/642389251")]
     [InlineData("https://space.bilibili.com/2/video")]

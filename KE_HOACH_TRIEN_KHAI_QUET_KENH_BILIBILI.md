@@ -1202,3 +1202,15 @@ Mục 25 ở trên là mốc lịch sử lúc lập kế hoạch. Sau khi đư�
 - Bổ sung phiên fingerprint công khai `buvid3`/`buvid4` dùng chung với khóa WBI và archive request; không đọc hoặc lưu cookie đăng nhập.
 - Kiểm tra hợp đồng công khai với UID `642389251` đã trả về 18 video trong lần request hợp lệ.
 - Việc gọi live lặp lại liên tục sau đó kích hoạt `-352`/HTTP 412 từ Bilibili; cấu hình đã được hạ nhịp và tăng backoff thay vì tiếp tục gọi dồn.
+### 26.8. Kết quả triển khai xử lý 412/-352
+
+- Đã thêm `BilibiliRateLimitCoordinator` dùng chung cho toàn bộ request trong process; rate limit của một kênh không còn làm các kênh khác tiếp tục gọi dồn.
+- Cooldown tăng dần 5 phút, 15 phút, tối đa 30 phút; trong cooldown app không gửi request và cho phép Dừng để tiếp tục từ checkpoint.
+- Trạng thái cooldown được lưu bền trong bảng `BilibiliRateLimitStates`; khởi động lại app không lách cooldown và không làm mất session quét.
+- Không invalidate fingerprint sau mỗi 412/-352; `buvid3`/`buvid4` được giữ ổn định, tránh tạo session mới liên tục.
+- Parser đã chấp nhận URL có dấu nháy bao quanh (ví dụ URL copy từ tin nhắn), nhưng vẫn giữ validation HTTPS/domain nghiêm ngặt.
+- Form tải theo kênh đã huỷ request khi đóng, không hiển dialog/cập nhật control sau khi dispose.
+- Kiểm tra sau triển khai: `dotnet test BilibiliDownloader.sln --no-restore` đạt 121/121; `dotnet build BilibiliDownloader.sln --no-restore` đạt 0 warning, 0 error; `dotnet format ... --verify-no-changes` đạt.
+- Artifact publish sau khi áp dụng cooldown: `ToolDowloader/artifacts/publish/win-x64/BilibiliDownloader.WinForms.exe`.
+- SHA-256 artifact mới: `14E9163F5F70C93BD53A3A754EB738554D30844681DBFEE9D898C517EEF49E28`.
+- SHA-256 artifact sau publish Release: EXE `14E9163F5F70C93BD53A3A754EB738554D30844681DBFEE9D898C517EEF49E28`; WinForms DLL `EE93C7D5F6DE9C32BFF5BEA89974BF602B1A6C8D19CE2DF8C95561B3DA029F9A`; Infrastructure DLL `273949AD299AB3B8B139D5D81247CADB15D9AD6DA06BA5D5ED4C700B384C5BF6`.

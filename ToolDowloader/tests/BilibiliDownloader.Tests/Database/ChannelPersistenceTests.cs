@@ -2,6 +2,7 @@ using BilibiliDownloader.Application.DTOs;
 using BilibiliDownloader.Domain.Entities;
 using BilibiliDownloader.Domain.Enums;
 using BilibiliDownloader.Infrastructure.Database;
+using BilibiliDownloader.Infrastructure.Bilibili;
 using BilibiliDownloader.Tests.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -65,12 +66,46 @@ public sealed class ChannelPersistenceTests
 
         var channel = Assert.Single(await catalog.GetChannelsAsync());
         Assert.Equal(99, channel.RemoteChannelId);
+        await using (var stateContext = await factory.CreateDbContextAsync())
+        {
+            Assert.Single(await stateContext.BilibiliRateLimitStates.ToArrayAsync());
+        }
         await using var context = await factory.CreateDbContextAsync();
         await context.Database.OpenConnectionAsync();
         await using var command = context.Database.GetDbConnection().CreateCommand();
         command.CommandText = "PRAGMA user_version;";
         var version = Convert.ToInt32(await command.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture);
         Assert.Equal(2, version);
+    }
+
+    [Fact]
+    public async Task RateLimitCoordinator_PersistsGlobalEscalatingCooldown()
+    {
+        using var directory = new TemporaryDirectory();
+        var factory = CreateFactory(directory.Path);
+        await EnsureCreatedAsync(factory);
+
+        var first = new BilibiliRateLimitCoordinator(
+            factory,
+            NullLogger<BilibiliRateLimitCoordinator>.Instance);
+        await first.RegisterRateLimitAsync();
+
+        await using (var context = await factory.CreateDbContextAsync())
+        {
+            var state = Assert.Single(await context.BilibiliRateLimitStates.ToArrayAsync());
+            Assert.Equal(1, state.ConsecutiveRateLimits);
+            Assert.True(state.CooldownUntilUtc > DateTime.UtcNow.AddMinutes(4));
+        }
+
+        var second = new BilibiliRateLimitCoordinator(
+            factory,
+            NullLogger<BilibiliRateLimitCoordinator>.Instance);
+        await second.RegisterRateLimitAsync();
+
+        await using var reloaded = await factory.CreateDbContextAsync();
+        var escalated = Assert.Single(await reloaded.BilibiliRateLimitStates.ToArrayAsync());
+        Assert.Equal(2, escalated.ConsecutiveRateLimits);
+        Assert.True(escalated.CooldownUntilUtc > DateTime.UtcNow.AddMinutes(14));
     }
 
     [Fact]

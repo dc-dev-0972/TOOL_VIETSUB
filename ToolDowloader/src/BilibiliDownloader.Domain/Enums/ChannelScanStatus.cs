@@ -9,5 +9,6 @@ public enum ChannelScanStatus
     Completed,
     Cancelled,
     Failed,
-    Interrupted
+    Interrupted,
+    CoolingDown
 }

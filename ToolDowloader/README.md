@@ -18,8 +18,10 @@ Use **Tải theo kênh** to scan a public Bilibili space URL such as
 - skips completed files by default and persists download plans across restarts.
 
 Channel requests are deliberately rate limited. Bilibili may temporarily reject automated metadata requests;
-when that happens the application retries with bounded exponential backoff and then asks the user to wait.
-The application initializes Bilibili's anonymous public fingerprint session in memory for WBI archive requests.
+when that happens a process-wide, persisted circuit breaker pauses requests for 5, 15, and up to 30 minutes,
+shows the remaining cooldown during a channel scan, and resumes from the saved checkpoint after the wait.
+The application keeps Bilibili's anonymous public fingerprint session stable in memory instead of rotating it
+after every 412/-352 response.
 It does not read, request, or persist login cookies. Only public content returned without authentication is supported.
 
 Downloaded channel media is placed under `<selected folder>/<channel name> [UID]`. The local SQLite catalog,

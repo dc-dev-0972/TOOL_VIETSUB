@@ -126,6 +126,16 @@ public sealed class DatabaseInitializer(
             """,
             "CREATE UNIQUE INDEX IF NOT EXISTS IX_ChannelDownloadPlanItems_PlanId_CatalogItemId ON ChannelDownloadPlanItems (PlanId, CatalogItemId);",
             "CREATE INDEX IF NOT EXISTS IX_ChannelDownloadPlanItems_DownloadJobId ON ChannelDownloadPlanItems (DownloadJobId);",
+            """
+            CREATE TABLE IF NOT EXISTS BilibiliRateLimitStates (
+                Id INTEGER NOT NULL CONSTRAINT PK_BilibiliRateLimitStates PRIMARY KEY,
+                CooldownUntilUtc TEXT NULL,
+                ConsecutiveRateLimits INTEGER NOT NULL,
+                LastRateLimitedAtUtc TEXT NULL,
+                UpdatedAtUtc TEXT NOT NULL
+            );
+            """,
+            "INSERT OR IGNORE INTO BilibiliRateLimitStates (Id, ConsecutiveRateLimits, UpdatedAtUtc) VALUES (1, 0, CURRENT_TIMESTAMP);",
             "PRAGMA user_version = 2;"
         ];
         foreach (var statement in statements)

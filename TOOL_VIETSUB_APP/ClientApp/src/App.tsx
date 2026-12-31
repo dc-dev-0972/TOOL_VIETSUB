@@ -44,6 +44,15 @@ import {
 } from './lib/projectOperation'
 import { parseServerUtcTimestamp } from './lib/purchasePolling'
 import { defaultSubtitleStyle } from './lib/subtitleStyle'
+import {
+  applyThemeToDocument,
+  broadcastTheme,
+  notifyHostTheme,
+  persistTheme,
+  readSavedTheme,
+  subscribeThemeSync,
+  type ThemeMode,
+} from './lib/theme'
 import { defaultOcrRegion, normalizeOcrRegion } from './lib/ocrRegion'
 import { getWorkspaceGridLayout } from './lib/workspaceLayout'
 import type {
@@ -129,7 +138,7 @@ const detachedPanelMode = (
   || detachedPanelQuery === 'timeline'
 ) ? detachedPanelQuery as DockablePanelId : null
 const panelSyncChannelName = 'tool-vietsub:detached-panel-sync:v1'
-const layoutStorageKey = 'tool-vietsub:editor-layout:v1'
+const layoutStorageKey = 'tool-vietsub:editor-layout:v2'
 const homeSortStorageKey = 'tool-vietsub:home-sort:v1'
 const homeViewModeStorageKey = 'tool-vietsub:home-view-mode:v1'
 
@@ -160,7 +169,7 @@ const minPreviewWidth = 400
 const minSubtitleWidth = 280
 const maxSubtitleWidth = 560
 const minWorkspaceHeight = 290
-const minTimelineHeight = 285
+const minTimelineHeight = 236
 const minimumUsableWorkspaceHeight = 120
 const minimumUsableTimelineHeight = 120
 
@@ -264,9 +273,9 @@ interface LayoutSeparatorProps {
 }
 
 const defaultLayoutSizes: LayoutSizes = {
-  settingsWidth: 315,
-  subtitleWidth: 340,
-  timelineHeight: 332,
+  settingsWidth: 288,
+  subtitleWidth: 332,
+  timelineHeight: 268,
 }
 
 function clamp(value: number, min: number, max: number) {
@@ -588,7 +597,40 @@ function App() {
   const [purchaseError, setPurchaseError] = useState<string | null>(null)
   const [video, setVideo] = useState<VideoInfo | null>(demoMode ? demoVideo : null)
   const [projects, setProjects] = useState<ProjectSummaryInfo[]>(demoMode ? demoProjects : [])
-  const [currentProject, setCurrentProject] = useState<ProjectInfo | null>(demoMode ? demoProject : null)
+  const [currentProject, setCurrentProject] = useState<ProjectInfo | null>(
+    demoMode
+      ? (workspacePreviewMode === 'legacy-storage'
+          ? {
+              ...demoProject,
+              aiStorage: {
+                rootPath: 'C:\\Users\\Admin\\AppData\\Local\\TOOL_VIETSUB',
+                freeBytes: 8.5 * 1024 * 1024 * 1024,
+                usesLegacyLocation: true,
+                recommendedPath: 'D:\\TOOL_VIETSUB_AI',
+                pendingMigrationPath: null,
+              },
+              settings: {
+                ...demoProject.settings,
+                voice: {
+                  ...demoProject.settings.voice,
+                  voices: [
+                    { voiceId: 'piper:vi-vn-vais1000', engine: 'piper', displayName: 'VAIS-1000', gender: 'Nữ', region: 'Việt Nam', style: 'Tự nhiên', modelVersion: 'medium', license: 'CC BY 4.0', installed: true, isCloud: false, requiresInstall: true, installState: 'READY' },
+                    { voiceId: 'vieneu:minh-duc', engine: 'vieneu', displayName: 'Minh Đức', gender: 'Nam', region: 'Bắc', style: 'Tin tức', modelVersion: '3.2.5', license: 'Apache-2.0', installed: false, isCloud: false, requiresInstall: true, installState: 'MISSING' },
+                    { voiceId: 'vieneu:pham-tuyen', engine: 'vieneu', displayName: 'Phạm Tuyên', gender: 'Nam', region: 'Bắc', style: 'Tự nhiên', modelVersion: '3.2.5', license: 'Apache-2.0', installed: false, isCloud: false, requiresInstall: true, installState: 'MISSING' },
+                    { voiceId: 'vieneu:thai-son', engine: 'vieneu', displayName: 'Thái Sơn', gender: 'Nam', region: 'Nam', style: 'Kể chuyện', modelVersion: '3.2.5', license: 'Apache-2.0', installed: false, isCloud: false, requiresInstall: true, installState: 'REPAIR_REQUIRED' },
+                    { voiceId: 'vieneu:truc-ly', engine: 'vieneu', displayName: 'Trúc Ly', gender: 'Nữ', region: 'Bắc', style: 'Tự nhiên', modelVersion: '3.2.5', license: 'Apache-2.0', installed: true, isCloud: false, requiresInstall: true, installState: 'READY' },
+                    { voiceId: 'vieneu:ngoc-linh', engine: 'vieneu', displayName: 'Ngọc Linh', gender: 'Nữ', region: 'Bắc', style: 'Kể chuyện', modelVersion: '3.2.5', license: 'Apache-2.0', installed: false, isCloud: false, requiresInstall: true, installState: 'MISSING' },
+                    { voiceId: 'fpt:banmai', engine: 'fpt', displayName: 'Ban Mai', gender: 'Nữ', region: 'Bắc', style: 'Tự nhiên', modelVersion: 'v5', license: 'FPT.AI Terms', installed: false, isCloud: true, requiresInstall: false, installState: 'ONLINE' },
+                    { voiceId: 'fpt:lannhi', engine: 'fpt', displayName: 'Lan Nhi', gender: 'Nữ', region: 'Nam', style: 'Tự nhiên', modelVersion: 'v5', license: 'FPT.AI Terms', installed: false, isCloud: true, requiresInstall: false, installState: 'ONLINE' },
+                    { voiceId: 'fpt:leminh', engine: 'fpt', displayName: 'Lê Minh', gender: 'Nam', region: 'Bắc', style: 'Tự nhiên', modelVersion: 'v5', license: 'FPT.AI Terms', installed: false, isCloud: true, requiresInstall: false, installState: 'ONLINE' },
+                    { voiceId: 'fpt:myan', engine: 'fpt', displayName: 'Mỹ An', gender: 'Nữ', region: 'Trung', style: 'Tự nhiên', modelVersion: 'v5', license: 'FPT.AI Terms', installed: false, isCloud: true, requiresInstall: false, installState: 'ONLINE' },
+                  ],
+                },
+              },
+            }
+          : demoProject)
+      : null,
+  )
   const [projectDialogOpen, setProjectDialogOpen] = useState(workspacePreviewMode === 'projects')
   const [importDialogOpen, setImportDialogOpen] = useState(workspacePreviewMode === 'import')
   const [projectBusy, setProjectBusy] = useState(false)
@@ -603,8 +645,20 @@ function App() {
   const [projectError, setProjectError] = useState<string | null>(null)
   const [importState, setImportState] = useState<MediaImportState>(emptyImportState)
   const [ffmpegStatus, setFfmpegStatus] = useState<FfmpegRuntimeStatus>(emptyFfmpegStatus)
-  const [ffmpegProgress, setFfmpegProgress] = useState<FfmpegInstallProgress | null>(null)
-  const [ffmpegDialogOpen, setFfmpegDialogOpen] = useState(false)
+  const [ffmpegProgress, setFfmpegProgress] = useState<FfmpegInstallProgress | null>(
+    demoMode && workspacePreviewMode === 'ffmpeg'
+      ? {
+          phase: 'DOWNLOAD',
+          percent: 32,
+          message: 'Đang tải...',
+          bytesProcessed: 35861299,
+          totalBytes: 111253802,
+        }
+      : null,
+  )
+  const [ffmpegDialogOpen, setFfmpegDialogOpen] = useState(
+    demoMode && (workspacePreviewMode === 'ffmpeg' || workspacePreviewMode === 'ffmpeg-ready'),
+  )
   const [ffmpegError, setFfmpegError] = useState<string | null>(null)
   const [ffmpegPendingFileName, setFfmpegPendingFileName] = useState<string | null>(null)
   const [ffmpegForce, setFfmpegForce] = useState(false)
@@ -614,12 +668,13 @@ function App() {
   )
   const [activeNav, setActiveNav] = useState(() => {
     if (detachedPanelMode) return 'subtitle'
-    if (['home', 'subtitle', 'voice', 'library', 'account'].includes(initialView ?? '')) {
+    if (['home', 'subtitle', 'library', 'account'].includes(initialView ?? '')) {
       return initialView!
     }
     return 'home'
   })
   const [homeQuery, setHomeQuery] = useState('')
+  const [theme, setTheme] = useState<ThemeMode>(readSavedTheme)
   const [homeFilter, setHomeFilter] = useState<HomeFilter>('all')
   const [homeSort, setHomeSort] = useState<HomeSort>(readHomeSort)
   const [homeViewMode, setHomeViewMode] = useState<HomeViewMode>(readHomeViewMode)
@@ -644,6 +699,45 @@ function App() {
       // Ignore storage write errors.
     }
   }, [homeViewMode])
+
+  useEffect(() => {
+    applyThemeToDocument(theme)
+    persistTheme(theme)
+    if (!detachedPanelMode) {
+      notifyHostTheme(theme)
+    }
+  }, [theme])
+
+  useEffect(() => subscribeThemeSync((nextTheme) => {
+    setTheme((current) => current === nextTheme ? current : nextTheme)
+  }), [])
+
+  const themeTransitionTimerRef = useRef<number | null>(null)
+
+  useEffect(() => () => {
+    if (themeTransitionTimerRef.current !== null) {
+      window.clearTimeout(themeTransitionTimerRef.current)
+    }
+  }, [])
+
+  const toggleTheme = useCallback(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.themeTransitioning = 'true'
+      if (themeTransitionTimerRef.current !== null) {
+        window.clearTimeout(themeTransitionTimerRef.current)
+      }
+      themeTransitionTimerRef.current = window.setTimeout(() => {
+        delete document.documentElement.dataset.themeTransitioning
+        themeTransitionTimerRef.current = null
+      }, 360)
+    }
+
+    setTheme((current) => {
+      const next: ThemeMode = current === 'dark' ? 'light' : 'dark'
+      broadcastTheme(next)
+      return next
+    })
+  }, [])
   const [playing, setPlaying] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
   const [playbackActive, setPlaybackActive] = useState(false)
@@ -701,6 +795,17 @@ function App() {
     selectedSegmentId,
     timelineFocusRequest,
   }
+
+  const isAuthenticated = authState.status === 'authenticated'
+    && Boolean(authState.account)
+    && Boolean(authState.entitlements)
+
+  useEffect(() => {
+    if (!hasNativeHost() || detachedPanelMode) return
+    if (isAuthenticated) {
+      postToHost('window:layout', { mode: 'studio' })
+    }
+  }, [isAuthenticated])
 
   useEffect(() => {
     if (!detachedPanelMode) return
@@ -2279,18 +2384,23 @@ function App() {
     }) : current)
   }
 
+  const showFloatingUpdateLauncher = isAuthenticated
+    && (activeNav === 'account' || updateState.updateAvailable)
+
   const updateUi = (
     <>
-      <button
-        type="button"
-        className={`app-update-launcher app-update-launcher--${updateState.status}`}
-        onClick={() => setUpdateDialogOpen(true)}
-        title="Mở trung tâm cập nhật"
-      >
-        {updateState.updateAvailable ? <Download size={14} /> : <ShieldCheck size={14} />}
-        <span>v{updateState.currentVersion}</span>
-        {updateState.updateAvailable ? <strong>Có bản mới</strong> : null}
-      </button>
+      {showFloatingUpdateLauncher ? (
+        <button
+          type="button"
+          className={`app-update-launcher app-update-launcher--${updateState.status}`}
+          onClick={() => setUpdateDialogOpen(true)}
+          title="Mở trung tâm cập nhật"
+        >
+          {updateState.updateAvailable ? <Download size={14} /> : <ShieldCheck size={14} />}
+          <span>v{updateState.currentVersion}</span>
+          {updateState.updateAvailable ? <strong>Có bản mới</strong> : null}
+        </button>
+      ) : null}
 
       <AppUpdateDialog
         open={updateDialogOpen}
@@ -2357,6 +2467,8 @@ function App() {
           registrationState={registrationState}
           initialMode={authPreviewMode === 'register' || authPreviewMode === 'otp' ? 'register' : 'login'}
           maximized={maximized}
+          theme={theme}
+          onToggleTheme={toggleTheme}
           onLogin={(email, password) => {
           if (hasNativeHost()) {
             postToHost('auth:login', { email, password })
@@ -2405,6 +2517,18 @@ function App() {
         }}
           onResetRegistration={() => setRegistrationState(emptyRegistrationState)}
           onRetry={() => postToHost('auth:refresh')}
+          onClearError={() => {
+            setAuthState((current) => (
+              current.errorMessage || current.errorCode
+                ? { ...current, errorCode: null, errorMessage: null }
+                : current
+            ))
+            setRegistrationState((current) => (
+              current.errorMessage || current.errorCode
+                ? { ...current, errorCode: null, errorMessage: null }
+                : current
+            ))
+          }}
         />
         {updateUi}
       </>
@@ -2450,6 +2574,8 @@ function App() {
         video={video}
         maximized={maximized}
         activeNav={activeNav}
+        theme={theme}
+        onToggleTheme={toggleTheme}
         account={authState.account}
         currentProject={currentProject}
         homeControls={{
@@ -2499,6 +2625,7 @@ function App() {
         onNotify={notify}
       />
 
+      <div key={activeNav} className="studio-page-transition">
       {activeNav === 'home' ? (
         <HomeWorkspace
           totalProjectCount={projects.length}
@@ -2584,9 +2711,9 @@ function App() {
             })
           }}
         />
-      ) : activeNav === 'voice' || activeNav === 'library' ? (
+      ) : activeNav === 'library' ? (
         <VoiceWorkspace
-          mode={activeNav}
+          mode="library"
           settings={currentProject?.settings.voice ?? null}
           segments={segments}
           busy={projectBusy || subtitleBusy || jobBusy}
@@ -2770,7 +2897,30 @@ function App() {
             subtitleRemoval={subtitleRemoval}
             subtitleStyle={subtitleStyle}
             videoTransform={videoTransform}
+            canPreviousCue={segments.length > 0 && segments.some((segment) => segment.start < currentTime - 0.15)}
+            canNextCue={segments.length > 0 && segments.some((segment) => segment.start > currentTime + 0.15)}
             onTogglePlay={togglePlayback}
+            onSeek={setCurrentTime}
+            onPreviousCue={() => {
+              const previous = [...segments].reverse().find((segment) => segment.start < currentTime - 0.15) ?? segments[0]
+              if (!previous) return
+              setSelectedSegmentId(previous.id)
+              setCurrentTime(previous.start)
+              setTimelineFocusRequest((current) => ({
+                sequence: (current?.sequence ?? 0) + 1,
+                timeSeconds: previous.start,
+              }))
+            }}
+            onNextCue={() => {
+              const next = segments.find((segment) => segment.start > currentTime + 0.15) ?? segments.at(-1)
+              if (!next) return
+              setSelectedSegmentId(next.id)
+              setCurrentTime(next.start)
+              setTimelineFocusRequest((current) => ({
+                sequence: (current?.sequence ?? 0) + 1,
+                timeSeconds: next.start,
+              }))
+            }}
             onTimeUpdate={setCurrentTime}
             onPlaybackStateChange={handlePlaybackStateChange}
             onPlaybackEnded={() => {
@@ -2892,6 +3042,8 @@ function App() {
           backgroundMusicFadeInSeconds={backgroundMusicSettings.fadeInSeconds}
           backgroundMusicFadeOutSeconds={backgroundMusicSettings.fadeOutSeconds}
           backgroundMusicDuckingEnabled={backgroundMusicSettings.duckingEnabled}
+          vietnameseSubtitlesEnabled={vietnameseSubtitlesEnabled}
+          onToggleVietnameseSubtitles={() => updateVietnameseSubtitlesEnabled(!vietnameseSubtitlesEnabled)}
           selectedId={selectedSegmentId}
           focusRequest={timelineFocusRequest}
           busy={subtitleBusy || jobBusy || backgroundMusicBusy}
@@ -2972,6 +3124,7 @@ function App() {
         </main>
         </EditorErrorBoundary>
       )}
+      </div>
 
       <input
         ref={fileInputRef}

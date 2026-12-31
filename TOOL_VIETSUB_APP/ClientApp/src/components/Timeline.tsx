@@ -6,18 +6,21 @@ import {
   Bookmark,
   Captions,
   Check,
+  ChevronDown,
   CircleAlert,
   Copy,
   Eye,
+  EyeOff,
   Film,
   Link2,
   Mic2,
   Music2,
   Pause,
   Pencil,
-  Play,
+  Plus,
   RotateCcw,
   Scissors,
+  SlidersHorizontal,
   Trash2,
   Upload,
   Volume2,
@@ -74,6 +77,8 @@ type TimelineProps = {
   backgroundMusicFadeInSeconds: number
   backgroundMusicFadeOutSeconds: number
   backgroundMusicDuckingEnabled: boolean
+  vietnameseSubtitlesEnabled?: boolean
+  onToggleVietnameseSubtitles?: () => void
   selectedId: number | null
   focusRequest: {
     sequence: number
@@ -154,6 +159,8 @@ export function Timeline({
   backgroundMusicFadeInSeconds,
   backgroundMusicFadeOutSeconds,
   backgroundMusicDuckingEnabled,
+  vietnameseSubtitlesEnabled = true,
+  onToggleVietnameseSubtitles,
   selectedId,
   focusRequest,
   busy,
@@ -188,6 +195,10 @@ export function Timeline({
   const [editingBoundaryCueId, setEditingBoundaryCueId] = useState<string | null>(null)
   const [boundaryPosition, setBoundaryPosition] = useState<BoundaryPosition | null>(null)
   const [musicSettingsOpen, setMusicSettingsOpen] = useState(false)
+  const [speedMenuOpen, setSpeedMenuOpen] = useState(false)
+  const [mixerOpen, setMixerOpen] = useState(false)
+  const speedMenuRef = useRef<HTMLDivElement>(null)
+  const mixerMenuRef = useRef<HTMLDivElement>(null)
   const [playheadAnchorRatio, setPlayheadAnchorRatio] = useState(readPlayheadAnchorRatio)
   const [draggingPlayheadAnchor, setDraggingPlayheadAnchor] = useState(false)
   const [scrubbingTimeline, setScrubbingTimeline] = useState(false)
@@ -960,6 +971,32 @@ export function Timeline({
     if (editingBoundaryCueId !== null && !editingBoundarySegment) closeBoundaryMenu()
   }, [closeBoundaryMenu, editingBoundaryCueId, editingBoundarySegment])
 
+  useEffect(() => {
+    if (!speedMenuOpen && !mixerOpen) return
+    const ownerDocument = timelineShellRef.current?.ownerDocument ?? document
+    const OwnerNode = ownerDocument.defaultView?.Node ?? Node
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target
+      if (!(target instanceof OwnerNode)) return
+      if (speedMenuOpen && !speedMenuRef.current?.contains(target)) setSpeedMenuOpen(false)
+      if (mixerOpen && !mixerMenuRef.current?.contains(target)) setMixerOpen(false)
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setSpeedMenuOpen(false)
+        setMixerOpen(false)
+      }
+    }
+    ownerDocument.addEventListener('pointerdown', handlePointerDown)
+    ownerDocument.addEventListener('keydown', handleKeyDown)
+    return () => {
+      ownerDocument.removeEventListener('pointerdown', handlePointerDown)
+      ownerDocument.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [mixerOpen, speedMenuOpen])
+
+  const playbackRatePresets = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
+
   const readingEstimate = editingSegment
     ? getReadingEstimate(draftTranslation, editingSegment.end - editingSegment.start)
     : null
@@ -970,28 +1007,26 @@ export function Timeline({
       className={`timeline-section ${detailZoom ? 'timeline-section--detail' : ''}`}
       aria-label="Dòng thời gian"
     >
-      <div className="transport-bar">
-        <time className="main-timecode">{formatClock(currentTime, true)}</time>
-
+      <div className="transport-bar transport-bar--studio">
         <div className="transport-tools" role="toolbar" aria-label="Công cụ timeline">
           <IconButton
             label="Tách cue tại playhead"
             size="small"
             disabled={busy || !cueAtPlayhead}
             onClick={() => cueAtPlayhead && onSplitCue(cueAtPlayhead.id, currentTime)}
-          ><Scissors size={16} /></IconButton>
+          ><Scissors size={15} /></IconButton>
           <IconButton
             label="Căn đầu cue đã chọn vào playhead"
             size="small"
             disabled={busy || !selectedSegment}
             onClick={() => selectedSegment && onAlignCue(selectedSegment.id, currentTime)}
-          ><AlignLeft size={16} /></IconButton>
+          ><AlignLeft size={15} /></IconButton>
           <IconButton
             label="Nhân bản cue đã chọn"
             size="small"
             disabled={busy || !selectedSegment}
             onClick={() => selectedSegment && onDuplicateCue(selectedSegment.id)}
-          ><Copy size={16} /></IconButton>
+          ><Copy size={15} /></IconButton>
           <IconButton
             label="Xóa cue đã chọn"
             size="small"
@@ -1001,7 +1036,8 @@ export function Timeline({
                 onDeleteCue(selectedSegment.id)
               }
             }}
-          ><Trash2 size={16} /></IconButton>
+          ><Trash2 size={15} /></IconButton>
+          <span className="transport-bar__divider" aria-hidden="true" />
           <IconButton
             label="Đánh dấu playhead"
             size="small"
@@ -1011,77 +1047,173 @@ export function Timeline({
             onClick={() => setBookmarks((items) => items.some((value) => Math.abs(value - currentTime) < 0.05)
               ? items.filter((value) => Math.abs(value - currentTime) >= 0.05)
               : [...items, currentTime])}
-          ><Bookmark size={16} /></IconButton>
+          ><Bookmark size={15} /></IconButton>
         </div>
-
-        <button
-          type="button"
-          className={`transport-play ${playing ? 'is-playing' : ''}`}
-          aria-label={playing ? 'Tạm dừng' : 'Phát'}
-          disabled={!video}
-          onClick={onTogglePlay}
-        >
-          {playing ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" />}
-        </button>
 
         <div className="transport-spacer" />
 
-        <CompactRange
-          label="Tốc độ xem trước (không ảnh hưởng file xuất)"
-          value={playbackRate}
-          min={0.5}
-          max={2}
-          step={0.1}
-          suffix="x"
-          icon={<Play size={14} />}
-          onChange={onPlaybackRateChange}
-        />
-        <div className="timeline-audio-controls" aria-label="Điều chỉnh âm thanh lồng tiếng">
-          <CompactRange
-            label="Âm lượng âm gốc"
-            value={sourceVolume}
-            suffix="%"
-            icon={sourceAudioActive ? <Volume2 size={16} /> : <VolumeX size={16} />}
-            disabled={busy || !sourceAudioActive}
-            onChange={onSourceVolumeChange}
-          />
-          <CompactRange
-            label="Âm lượng giọng Việt"
-            value={voiceVolume}
-            suffix="%"
-            icon={<Mic2 size={16} />}
-            disabled={busy || !voiceAudioActive}
-            onChange={onVoiceVolumeChange}
-          />
-          <CompactRange
-            label="Âm lượng nhạc nền"
-            value={backgroundMusicVolume}
-            suffix="%"
-            icon={<Music2 size={16} />}
-            disabled={busy || !backgroundMusicActive}
-            onChange={(volumePercent) => updateBackgroundMusic({ volumePercent })}
-          />
+        <div className="transport-right-tools">
+          <div ref={speedMenuRef} className="timeline-speed-menu">
+            <button
+              type="button"
+              className={`timeline-tool-pill${speedMenuOpen ? ' is-open' : ''}`}
+              aria-haspopup="menu"
+              aria-expanded={speedMenuOpen}
+              title="Tốc độ xem trước (không ảnh hưởng file xuất)"
+              onClick={() => {
+                setMixerOpen(false)
+                setMusicSettingsOpen(false)
+                setSpeedMenuOpen((open) => !open)
+              }}
+            >
+              <span>{playbackRate.toFixed(playbackRate % 0.25 === 0 && playbackRate % 0.5 !== 0 ? 2 : 1)}x</span>
+              <ChevronDown size={12} aria-hidden="true" />
+            </button>
+            {speedMenuOpen ? (
+              <div className="timeline-speed-popover" role="menu" aria-label="Tốc độ xem trước">
+                {playbackRatePresets.map((rate) => {
+                  const selected = Math.abs(playbackRate - rate) < 0.02
+                  return (
+                    <button
+                      key={rate}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      className={selected ? 'is-selected' : ''}
+                      onClick={() => {
+                        onPlaybackRateChange(rate)
+                        setSpeedMenuOpen(false)
+                      }}
+                    >
+                      <span>{rate === 1 ? '1.0x · Chuẩn' : `${rate}x`}</span>
+                      {selected ? <Check size={12} /> : null}
+                    </button>
+                  )
+                })}
+              </div>
+            ) : null}
+          </div>
+
+          <div ref={mixerMenuRef} className="timeline-mixer-menu">
+            <button
+              type="button"
+              className={`timeline-tool-pill${mixerOpen ? ' is-open' : ''}`}
+              aria-haspopup="dialog"
+              aria-expanded={mixerOpen}
+              title="Trộn âm lượng Âm gốc, Giọng Việt và Nhạc nền"
+              onClick={() => {
+                setSpeedMenuOpen(false)
+                setMusicSettingsOpen(false)
+                setMixerOpen((open) => !open)
+              }}
+            >
+              <SlidersHorizontal size={13} />
+              <span>Trộn âm</span>
+            </button>
+            {mixerOpen ? (
+              <div className="timeline-mixer-popover" role="dialog" aria-label="Trộn âm thanh">
+                <div className="timeline-mixer-popover__head">
+                  <strong>Trộn âm lượng</strong>
+                  <button type="button" aria-label="Đóng bảng trộn âm" onClick={() => setMixerOpen(false)}>
+                    <X size={13} />
+                  </button>
+                </div>
+                <div className="timeline-mixer-popover__row">
+                  <button
+                    type="button"
+                    className={`timeline-mixer-popover__mute${sourceAudioActive ? '' : ' is-muted'}`}
+                    disabled={busy || !sourceAudioAvailable}
+                    aria-label={sourceAudioActive ? 'Tắt Âm gốc' : 'Bật Âm gốc'}
+                    onClick={onToggleSourceAudio}
+                  >
+                    {sourceAudioActive ? <Volume2 size={14} /> : <VolumeX size={14} />}
+                  </button>
+                  <span className="timeline-mixer-popover__name">Âm gốc</span>
+                  <CompactRange
+                    label="Âm lượng âm gốc"
+                    value={sourceVolume}
+                    suffix="%"
+                    icon={null}
+                    disabled={busy || !sourceAudioActive}
+                    onChange={onSourceVolumeChange}
+                  />
+                </div>
+                <div className="timeline-mixer-popover__row">
+                  <button
+                    type="button"
+                    className={`timeline-mixer-popover__mute${voiceAudioActive ? '' : ' is-muted'}`}
+                    disabled={busy || !voiceAudioAvailable}
+                    aria-label={voiceAudioActive ? 'Tắt Giọng Việt' : 'Bật Giọng Việt'}
+                    onClick={onToggleVoiceAudio}
+                  >
+                    {voiceAudioActive ? <Mic2 size={14} /> : <VolumeX size={14} />}
+                  </button>
+                  <span className="timeline-mixer-popover__name">Giọng Việt</span>
+                  <CompactRange
+                    label="Âm lượng giọng Việt"
+                    value={voiceVolume}
+                    suffix="%"
+                    icon={null}
+                    disabled={busy || !voiceAudioActive}
+                    onChange={onVoiceVolumeChange}
+                  />
+                </div>
+                <div className="timeline-mixer-popover__row">
+                  <button
+                    type="button"
+                    className={`timeline-mixer-popover__mute${backgroundMusicActive ? '' : ' is-muted'}`}
+                    disabled={busy || !backgroundMusicAvailable}
+                    aria-label={backgroundMusicActive ? 'Tắt Nhạc nền' : 'Bật Nhạc nền'}
+                    onClick={() => backgroundMusicAvailable && updateBackgroundMusic({ enabled: !backgroundMusicEnabled }, true)}
+                  >
+                    {backgroundMusicActive ? <Music2 size={14} /> : <VolumeX size={14} />}
+                  </button>
+                  <span className="timeline-mixer-popover__name">Nhạc nền</span>
+                  <CompactRange
+                    label="Âm lượng nhạc nền"
+                    value={backgroundMusicVolume}
+                    suffix="%"
+                    icon={null}
+                    disabled={busy || !backgroundMusicActive}
+                    onChange={(volumePercent) => updateBackgroundMusic({ volumePercent })}
+                  />
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          <button
+            type="button"
+            className={`background-music-button ${backgroundMusic ? 'has-music' : ''}`}
+            aria-expanded={musicSettingsOpen}
+            disabled={busy || !video}
+            title={backgroundMusic ? `Thiết lập ${backgroundMusic.fileName}` : 'Thêm nhạc nền'}
+            onClick={() => {
+              setSpeedMenuOpen(false)
+              setMixerOpen(false)
+              if (backgroundMusic) {
+                setMusicSettingsOpen((open) => !open)
+              } else {
+                onSelectBackgroundMusic()
+              }
+            }}
+          >
+            {backgroundMusic ? <Music2 size={13} /> : <Plus size={13} />}
+            <span>Nhạc nền</span>
+          </button>
+
+          <span className="transport-bar__divider" aria-hidden="true" />
+
+          <div className="timeline-zoom-group">
+            <CompactRange
+              label="Thu phóng timeline"
+              value={timelineZoom}
+              icon={<ZoomOut size={14} />}
+              onChange={setTimelineZoom}
+            />
+            <ZoomIn size={14} className="zoom-end-icon" aria-hidden="true" />
+          </div>
         </div>
-        <button
-          type="button"
-          className={`background-music-button ${backgroundMusic ? 'has-music' : ''}`}
-          aria-expanded={musicSettingsOpen}
-          disabled={busy || !video}
-          title={backgroundMusic ? `Thiết lập ${backgroundMusic.fileName}` : 'Chọn nhạc nền'}
-          onClick={() => backgroundMusic
-            ? setMusicSettingsOpen((open) => !open)
-            : onSelectBackgroundMusic()}
-        >
-          {backgroundMusic ? <Music2 size={15} /> : <Upload size={15} />}
-          <span>{backgroundMusic ? 'Nhạc nền' : 'Thêm nhạc'}</span>
-        </button>
-        <CompactRange
-          label="Thu phóng timeline"
-          value={timelineZoom}
-          icon={<ZoomOut size={16} />}
-          onChange={setTimelineZoom}
-        />
-        <ZoomIn size={15} className="zoom-end-icon" aria-hidden="true" />
       </div>
 
       {musicSettingsOpen && backgroundMusic ? (
@@ -1117,70 +1249,134 @@ export function Timeline({
       <div className="timeline-body">
         <div className="track-sidebar">
           <div className="ruler-corner" />
-          <div className="track-label">
-            <span><Eye size={14} /></span>
-            <Film size={15} />
-            <strong>Video</strong>
+          <div className="track-label track-label--studio">
+            <span className="track-label__identity">
+              <Film size={14} />
+              <strong>Video</strong>
+            </span>
+            <span className="track-label__controls">
+              <span className="track-label__static-eye" aria-hidden="true"><Eye size={13} /></span>
+            </span>
           </div>
-          <div className="track-label">
-            <span><Eye size={14} /></span>
-            <Captions size={15} />
-            <strong>Phụ đề</strong>
+          <div className={`track-label track-label--studio ${vietnameseSubtitlesEnabled ? '' : 'is-muted'}`}>
+            <span className="track-label__identity">
+              <Captions size={14} />
+              <strong>Phụ đề</strong>
+            </span>
+            <span className="track-label__controls">
+              {onToggleVietnameseSubtitles ? (
+                <button
+                  type="button"
+                  className="track-audio-toggle"
+                  aria-label={vietnameseSubtitlesEnabled ? 'Ẩn phụ đề Việt' : 'Hiện phụ đề Việt'}
+                  aria-pressed={vietnameseSubtitlesEnabled}
+                  title={vietnameseSubtitlesEnabled ? 'Ẩn phụ đề Việt' : 'Hiện phụ đề Việt'}
+                  onClick={onToggleVietnameseSubtitles}
+                >
+                  {vietnameseSubtitlesEnabled ? <Eye size={13} /> : <EyeOff size={13} />}
+                </button>
+              ) : (
+                <span className="track-label__static-eye" aria-hidden="true"><Eye size={13} /></span>
+              )}
+            </span>
           </div>
-          <div className={`track-label ${sourceAudioActive ? '' : 'is-muted'} ${sourceAudioAvailable ? '' : 'is-unavailable'}`}>
-            <button
-              type="button"
-              className="track-audio-toggle"
-              aria-label={sourceAudioActive ? 'Tắt Âm gốc' : 'Bật Âm gốc'}
-              aria-pressed={sourceAudioActive}
-              title={sourceAudioAvailable
-                ? sourceAudioActive ? 'Tắt Âm gốc' : 'Bật Âm gốc'
-                : 'Video không có âm thanh gốc'}
-              disabled={busy || !sourceAudioAvailable}
-              onClick={onToggleSourceAudio}
-            >
-              {sourceAudioActive ? <Volume2 size={14} /> : <VolumeX size={14} />}
-            </button>
-            <Volume2 size={15} />
-            <strong>Âm gốc</strong>
+          <div className={`track-label track-label--studio ${sourceAudioActive ? '' : 'is-muted'} ${sourceAudioAvailable ? '' : 'is-unavailable'}`}>
+            <span className="track-label__identity">
+              <Volume2 size={14} />
+              <strong>Âm gốc</strong>
+            </span>
+            <span className="track-label__controls">
+              <button
+                type="button"
+                className="track-volume-pill"
+                disabled={busy || !sourceAudioAvailable}
+                title="Mở bảng trộn âm để chỉnh âm lượng âm gốc"
+                onClick={() => setMixerOpen((open) => !open)}
+              >
+                {sourceAudioAvailable ? `${sourceVolume}%` : '—'}
+              </button>
+              <button
+                type="button"
+                className="track-audio-toggle"
+                aria-label={sourceAudioActive ? 'Tắt Âm gốc' : 'Bật Âm gốc'}
+                aria-pressed={sourceAudioActive}
+                title={sourceAudioAvailable
+                  ? sourceAudioActive ? 'Tắt Âm gốc' : 'Bật Âm gốc'
+                  : 'Video không có âm thanh gốc'}
+                disabled={busy || !sourceAudioAvailable}
+                onClick={onToggleSourceAudio}
+              >
+                {sourceAudioActive ? <Volume2 size={13} /> : <VolumeX size={13} />}
+              </button>
+            </span>
           </div>
-          <div className={`track-label ${voiceAudioActive ? '' : 'is-muted'} ${voiceAudioAvailable ? '' : 'is-unavailable'} ${voiceAudioStale ? 'is-stale' : ''}`}>
-            <button
-              type="button"
-              className="track-audio-toggle"
-              aria-label={voiceAudioActive ? 'Tắt Giọng Việt' : 'Bật Giọng Việt'}
-              aria-pressed={voiceAudioActive}
-              title={voiceAudioAvailable
-                ? voiceAudioStale
-                  ? 'Đây là bản nghe trước khi sửa text. Hãy tạo giọng lại để cập nhật.'
-                  : voiceAudioActive ? 'Tắt Giọng Việt' : 'Bật Giọng Việt'
-                : 'Hãy tạo giọng Việt trước'}
-              disabled={busy || !voiceAudioAvailable}
-              onClick={onToggleVoiceAudio}
-            >
-              {voiceAudioActive ? <Volume2 size={14} /> : <VolumeX size={14} />}
-            </button>
-            <Mic2 size={15} />
-            <strong>{voiceAudioStale ? 'Giọng Việt · bản cũ' : 'Giọng Việt'}</strong>
+          <div className={`track-label track-label--studio ${voiceAudioActive ? '' : 'is-muted'} ${voiceAudioAvailable ? '' : 'is-unavailable'} ${voiceAudioStale ? 'is-stale' : ''}`}>
+            <span className="track-label__identity">
+              <Mic2 size={14} />
+              <strong title={voiceAudioStale ? 'Giọng Việt · bản cũ' : 'Giọng Việt'}>
+                {voiceAudioStale ? 'Giọng · cũ' : 'Giọng Việt'}
+              </strong>
+            </span>
+            <span className="track-label__controls">
+              <button
+                type="button"
+                className="track-volume-pill"
+                disabled={busy || !voiceAudioAvailable}
+                title="Mở bảng trộn âm để chỉnh âm lượng giọng Việt"
+                onClick={() => setMixerOpen((open) => !open)}
+              >
+                {voiceAudioAvailable ? `${voiceVolume}%` : '—'}
+              </button>
+              <button
+                type="button"
+                className="track-audio-toggle"
+                aria-label={voiceAudioActive ? 'Tắt Giọng Việt' : 'Bật Giọng Việt'}
+                aria-pressed={voiceAudioActive}
+                title={voiceAudioAvailable
+                  ? voiceAudioStale
+                    ? 'Đây là bản nghe trước khi sửa text. Hãy tạo giọng lại để cập nhật.'
+                    : voiceAudioActive ? 'Tắt Giọng Việt' : 'Bật Giọng Việt'
+                  : 'Hãy tạo giọng Việt trước'}
+                disabled={busy || !voiceAudioAvailable}
+                onClick={onToggleVoiceAudio}
+              >
+                {voiceAudioActive ? <Volume2 size={13} /> : <VolumeX size={13} />}
+              </button>
+            </span>
           </div>
-          <div className={`track-label ${backgroundMusicActive ? '' : 'is-muted'} ${backgroundMusicAvailable ? '' : 'is-unavailable'}`}>
-            <button
-              type="button"
-              className="track-audio-toggle"
-              aria-label={backgroundMusicActive ? 'Tắt Nhạc nền' : 'Bật Nhạc nền'}
-              aria-pressed={backgroundMusicActive}
-              title={backgroundMusicAvailable
-                ? backgroundMusicActive ? 'Tắt Nhạc nền' : 'Bật Nhạc nền'
-                : 'Chọn file nhạc nền'}
-              disabled={busy}
-              onClick={() => backgroundMusicAvailable
-                ? updateBackgroundMusic({ enabled: !backgroundMusicEnabled }, true)
-                : onSelectBackgroundMusic()}
-            >
-              {backgroundMusicActive ? <Volume2 size={14} /> : <VolumeX size={14} />}
-            </button>
-            <Music2 size={15} />
-            <strong>{backgroundMusic?.fileName ?? 'Nhạc nền'}</strong>
+          <div className={`track-label track-label--studio ${backgroundMusicActive ? '' : 'is-muted'} ${backgroundMusicAvailable ? '' : 'is-unavailable'}`}>
+            <span className="track-label__identity">
+              <Music2 size={14} />
+              <strong title={backgroundMusic?.fileName ?? 'Nhạc nền'}>
+                {backgroundMusic?.fileName ?? 'Nhạc nền'}
+              </strong>
+            </span>
+            <span className="track-label__controls">
+              <button
+                type="button"
+                className="track-volume-pill"
+                disabled={busy || !backgroundMusicAvailable}
+                title={backgroundMusicAvailable ? 'Mở bảng trộn âm để chỉnh âm lượng nhạc nền' : 'Chưa thêm nhạc nền'}
+                onClick={() => setMixerOpen((open) => !open)}
+              >
+                {backgroundMusicAvailable ? `${backgroundMusicVolume}%` : '—'}
+              </button>
+              <button
+                type="button"
+                className="track-audio-toggle"
+                aria-label={backgroundMusicActive ? 'Tắt Nhạc nền' : 'Bật Nhạc nền'}
+                aria-pressed={backgroundMusicActive}
+                title={backgroundMusicAvailable
+                  ? backgroundMusicActive ? 'Tắt Nhạc nền' : 'Bật Nhạc nền'
+                  : 'Chọn file nhạc nền'}
+                disabled={busy}
+                onClick={() => backgroundMusicAvailable
+                  ? updateBackgroundMusic({ enabled: !backgroundMusicEnabled }, true)
+                  : onSelectBackgroundMusic()}
+              >
+                {backgroundMusicActive ? <Volume2 size={13} /> : <VolumeX size={13} />}
+              </button>
+            </span>
           </div>
         </div>
 

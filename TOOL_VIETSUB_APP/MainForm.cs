@@ -27,7 +27,21 @@ public sealed class MainForm : Form
     private const int HtBottomLeft = 16;
     private const int HtBottomRight = 17;
     private const int ResizeGrip = 7;
+    private const int WsMinimizeBox = 0x00020000;
     private const int MaximumRenderRecoveriesPerMinute = 3;
+    private const int DwmwaWindowCornerPreference = 33;
+    private const int DwmwcpDoNotRound = 1;
+    private const int DwmwcpRound = 2;
+    private const int BoundsAnimationTickMs = 15;
+    private const int AuthBoundsAnimationDurationMs = 190;
+    private static readonly Size StudioMinimumSize = new(1180, 720);
+    private static readonly Size StudioDefaultSize = new(1480, 860);
+    private static readonly Size AuthMinimumSize = new(310, 240);
+    private static readonly Size AuthDefaultSize = new(348, 282);
+    private static readonly Color DarkWindowBackColor = Color.FromArgb(14, 14, 17);
+    private static readonly Color LightWindowBackColor = Color.FromArgb(244, 245, 247);
+    private static readonly Color DarkAuthWindowBackColor = Color.FromArgb(16, 30, 39);
+    private static readonly Color LightAuthWindowBackColor = Color.FromArgb(242, 249, 252);
     private const string AppHostName = "app.vietsub.local";
     private const string MediaHostName = "media.vietsub.local";
     private const string DetachedPanelHostPath = "/index.html";
@@ -47,6 +61,7 @@ public sealed class MainForm : Form
     private readonly ProjectCoverThumbnailService _coverThumbnails;
     private readonly CancellationTokenSource _lifetimeCancellation = new();
     private readonly System.Windows.Forms.Timer _sessionTimer;
+    private readonly System.Windows.Forms.Timer _boundsAnimationTimer;
     private readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web);
     private readonly UiModalOperationDispatcher _modalDispatcher;
     private readonly Dictionary<string, DetachedPanelForm> _detachedPanels =
@@ -56,7 +71,15 @@ public sealed class MainForm : Form
     private readonly DetachedPanelBoundsStore _detachedPanelBoundsStore = new();
     private readonly SemaphoreSlim _purchaseStatusGate = new(1, 1);
     private Rectangle _mainWindowRestoreBounds;
+    private Rectangle _studioRestoreBounds;
+    private Rectangle _boundsAnimationStart;
+    private Rectangle _boundsAnimationTarget;
+    private long _boundsAnimationStartedTick;
+    private int _boundsAnimationDurationMs = AuthBoundsAnimationDurationMs;
+    private Size _lastAuthLogicalSize = AuthDefaultSize;
     private bool _isMainWindowMaximized;
+    private bool _isAuthWindowMode = true;
+    private bool _isLightTheme;
     private bool _authInitialized;
     private bool _shutdownStarted;
     private bool _shutdownCompleted;
@@ -140,9 +163,9 @@ public sealed class MainForm : Form
         Text = "TOOL VIETSUB";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(1180, 720);
-        Size = new Size(1480, 860);
-        BackColor = Color.FromArgb(6, 10, 18);
+        MinimumSize = AuthMinimumSize;
+        Size = AuthDefaultSize;
+        BackColor = DarkWindowBackColor;
         FormBorderStyle = FormBorderStyle.None;
         KeyPreview = true;
 
@@ -154,17 +177,60 @@ public sealed class MainForm : Form
             () => IsHandleCreated && !IsDisposed && !Disposing && !_shutdownStarted);
         _sessionTimer = new System.Windows.Forms.Timer { Interval = 60_000 };
         _sessionTimer.Tick += OnSessionTimerTick;
+        _boundsAnimationTimer = new System.Windows.Forms.Timer { Interval = BoundsAnimationTickMs };
+        _boundsAnimationTimer.Tick += OnBoundsAnimationTick;
+        BackColor = ResolveWindowBackColor();
         Shown += OnShown;
         FormClosing += OnFormClosing;
         FormClosed += OnFormClosed;
     }
 
-    private static WebView2 CreateWebViewControl() => new()
+    private Color ResolveWindowBackColor()
     {
-        Dock = DockStyle.Fill,
-        BackColor = Color.FromArgb(6, 10, 18),
-        DefaultBackgroundColor = Color.FromArgb(6, 10, 18),
-    };
+        if (_isAuthWindowMode)
+        {
+            return _isLightTheme ? LightAuthWindowBackColor : DarkAuthWindowBackColor;
+        }
+
+        return _isLightTheme ? LightWindowBackColor : DarkWindowBackColor;
+    }
+
+    private void SyncWindowBackColor()
+    {
+        var backColor = ResolveWindowBackColor();
+        BackColor = backColor;
+        _webView.BackColor = backColor;
+        _webView.DefaultBackgroundColor = backColor;
+    }
+
+    private WebView2 CreateWebViewControl()
+    {
+        var backColor = ResolveWindowBackColor();
+        return new WebView2
+        {
+            Dock = DockStyle.Fill,
+            BackColor = backColor,
+            DefaultBackgroundColor = backColor,
+        };
+    }
+
+    private void ApplyWindowTheme(JsonElement payload)
+    {
+        var theme = payload.TryGetProperty("theme", out var themeElement)
+            ? themeElement.GetString()
+            : null;
+        _isLightTheme = string.Equals(theme, "light", StringComparison.OrdinalIgnoreCase);
+
+        SyncWindowBackColor();
+
+        foreach (var panelForm in _detachedPanels.Values)
+        {
+            if (!panelForm.IsDisposed && !panelForm.Disposing)
+            {
+                panelForm.ApplyTheme(_isLightTheme);
+            }
+        }
+    }
 
     private async void OnShown(object? sender, EventArgs e)
     {
@@ -640,6 +706,7 @@ public sealed class MainForm : Form
             switch (typeElement.GetString())
             {
                 case "window:minimize":
+                    StopBoundsAnimation();
                     WindowState = FormWindowState.Minimized;
                     break;
                 case "window:maximize":
@@ -650,6 +717,12 @@ public sealed class MainForm : Form
                     break;
                 case "window:drag":
                     BeginWindowDrag();
+                    break;
+                case "window:theme":
+                    ApplyWindowTheme(document.RootElement);
+                    break;
+                case "window:layout":
+                    ApplyWindowLayout(document.RootElement);
                     break;
                 case "panel:dock-target":
                     UpdatePanelDockTarget(document.RootElement);
@@ -1241,8 +1314,21 @@ public sealed class MainForm : Form
         SendWindowState();
     }
 
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var createParams = base.CreateParams;
+            // Enable native DWM smooth minimize/restore transitions and taskbar click minimize on borderless form.
+            createParams.Style |= WsMinimizeBox;
+            return createParams;
+        }
+    }
+
     private void MaximizeMainWindow()
     {
+        StopBoundsAnimation();
+
         if (WindowState == FormWindowState.Minimized)
         {
             WindowState = FormWindowState.Normal;
@@ -1262,21 +1348,288 @@ public sealed class MainForm : Form
             workingArea.Width,
             workingArea.Height,
             BoundsSpecified.All);
+        ApplyNativeWindowCorners();
     }
 
     private void RestoreMainWindow()
     {
+        StopBoundsAnimation();
         _isMainWindowMaximized = false;
-        if (_mainWindowRestoreBounds.Width <= 0 || _mainWindowRestoreBounds.Height <= 0)
+
+        if (_isAuthWindowMode)
+        {
+            var restoreBounds = ResolveCompactAuthBounds(
+                _lastAuthLogicalSize.Width,
+                _lastAuthLogicalSize.Height,
+                _mainWindowRestoreBounds.Width > 0 && _mainWindowRestoreBounds.Height > 0
+                    ? _mainWindowRestoreBounds
+                    : (Rectangle?)null);
+            SetBounds(
+                restoreBounds.X,
+                restoreBounds.Y,
+                restoreBounds.Width,
+                restoreBounds.Height,
+                BoundsSpecified.All);
+            ApplyNativeWindowCorners();
+            return;
+        }
+
+        if (_mainWindowRestoreBounds.Width > 0 && _mainWindowRestoreBounds.Height > 0)
+        {
+            Bounds = _mainWindowRestoreBounds;
+        }
+
+        ApplyNativeWindowCorners();
+    }
+
+    private void ApplyWindowLayout(JsonElement payload)
+    {
+        var mode = payload.TryGetProperty("mode", out var modeElement)
+            && modeElement.ValueKind == JsonValueKind.String
+            ? modeElement.GetString()
+            : null;
+
+        if (string.Equals(mode, "studio", StringComparison.OrdinalIgnoreCase))
+        {
+            EnterStudioWindowMode();
+            return;
+        }
+
+        if (string.Equals(mode, "auth", StringComparison.OrdinalIgnoreCase))
+        {
+            var logicalWidth = TryReadFiniteDouble(payload, "width", out var parsedWidth)
+                ? parsedWidth
+                : AuthDefaultSize.Width;
+            var logicalHeight = TryReadFiniteDouble(payload, "height", out var parsedHeight)
+                ? parsedHeight
+                : AuthDefaultSize.Height;
+            var animate = TryGetBoolean(payload, "animate", out var parsedAnimate) && parsedAnimate;
+            EnterAuthWindowMode(logicalWidth, logicalHeight, animate);
+        }
+    }
+
+    private Rectangle ResolveCompactAuthBounds(
+        double logicalWidth,
+        double logicalHeight,
+        Rectangle? anchorBounds = null)
+    {
+        var dpiScale = Math.Max(1.0, DeviceDpi / 96.0);
+        var referenceBounds = anchorBounds ?? Bounds;
+        var workingArea = Screen.FromRectangle(referenceBounds).WorkingArea;
+        var minimumWidth = (int)Math.Round(AuthMinimumSize.Width * dpiScale);
+        var minimumHeight = (int)Math.Round(AuthMinimumSize.Height * dpiScale);
+        var maximumWidth = Math.Min((int)Math.Round(480 * dpiScale), workingArea.Width);
+        var maximumHeight = Math.Min((int)Math.Round(580 * dpiScale), workingArea.Height);
+        var targetWidth = Math.Clamp((int)Math.Round(logicalWidth * dpiScale), minimumWidth, Math.Max(minimumWidth, maximumWidth));
+        var targetHeight = Math.Clamp((int)Math.Round(logicalHeight * dpiScale), minimumHeight, Math.Max(minimumHeight, maximumHeight));
+
+        if (anchorBounds is null)
+        {
+            var centeredX = workingArea.Left + Math.Max(0, (workingArea.Width - targetWidth) / 2);
+            var centeredY = workingArea.Top + Math.Max(0, (workingArea.Height - targetHeight) / 2);
+            return new Rectangle(centeredX, centeredY, targetWidth, targetHeight);
+        }
+
+        var centerX = referenceBounds.Left + (referenceBounds.Width / 2);
+        var nextX = Math.Clamp(centerX - (targetWidth / 2), workingArea.Left, workingArea.Right - targetWidth);
+        var nextY = Math.Clamp(referenceBounds.Top, workingArea.Top, workingArea.Bottom - targetHeight);
+        return new Rectangle(nextX, nextY, targetWidth, targetHeight);
+    }
+
+    private void EnterAuthWindowMode(double logicalWidth, double logicalHeight, bool animate)
+    {
+        _lastAuthLogicalSize = new Size(
+            Math.Max(AuthMinimumSize.Width, (int)Math.Round(logicalWidth)),
+            Math.Max(AuthMinimumSize.Height, (int)Math.Round(logicalHeight)));
+
+        var dpiScale = Math.Max(1.0, DeviceDpi / 96.0);
+        var minimumWidth = (int)Math.Round(AuthMinimumSize.Width * dpiScale);
+        var minimumHeight = (int)Math.Round(AuthMinimumSize.Height * dpiScale);
+
+        if (!_isAuthWindowMode)
+        {
+            StopBoundsAnimation();
+            if (!_isMainWindowMaximized && Bounds.Width >= StudioMinimumSize.Width && Bounds.Height >= StudioMinimumSize.Height)
+            {
+                _studioRestoreBounds = Bounds;
+            }
+            else if (_mainWindowRestoreBounds.Width >= StudioMinimumSize.Width && _mainWindowRestoreBounds.Height >= StudioMinimumSize.Height)
+            {
+                _studioRestoreBounds = _mainWindowRestoreBounds;
+            }
+
+            _isMainWindowMaximized = false;
+            _isAuthWindowMode = true;
+            MinimumSize = new Size(minimumWidth, minimumHeight);
+            SyncWindowBackColor();
+
+            var centeredBounds = ResolveCompactAuthBounds(logicalWidth, logicalHeight, anchorBounds: null);
+            SetBounds(centeredBounds.X, centeredBounds.Y, centeredBounds.Width, centeredBounds.Height, BoundsSpecified.All);
+            ApplyNativeWindowCorners();
+            SendWindowState();
+            return;
+        }
+
+        if (_isMainWindowMaximized || WindowState == FormWindowState.Minimized)
         {
             return;
         }
 
-        Bounds = _mainWindowRestoreBounds;
+        var targetBounds = ResolveCompactAuthBounds(logicalWidth, logicalHeight, anchorBounds: Bounds);
+        if (Math.Abs(Width - targetBounds.Width) < 2 && Math.Abs(Height - targetBounds.Height) < 2)
+        {
+            return;
+        }
+
+        MinimumSize = new Size(minimumWidth, minimumHeight);
+        SyncWindowBackColor();
+
+        var deltaWidth = Math.Abs(targetBounds.Width - Width);
+        var deltaHeight = Math.Abs(targetBounds.Height - Height);
+        if (animate && IsHandleCreated && Visible && deltaWidth <= 180 && deltaHeight <= 260)
+        {
+            AnimateBoundsTo(targetBounds, AuthBoundsAnimationDurationMs);
+        }
+        else
+        {
+            StopBoundsAnimation();
+            SetBounds(targetBounds.X, targetBounds.Y, targetBounds.Width, targetBounds.Height, BoundsSpecified.All);
+        }
+
+        ApplyNativeWindowCorners();
+    }
+
+    private void AnimateBoundsTo(Rectangle targetBounds, int durationMs)
+    {
+        _boundsAnimationStart = Bounds;
+        _boundsAnimationTarget = targetBounds;
+        _boundsAnimationDurationMs = Math.Max(60, durationMs);
+        _boundsAnimationStartedTick = Environment.TickCount64;
+        if (!_boundsAnimationTimer.Enabled)
+        {
+            _boundsAnimationTimer.Start();
+        }
+    }
+
+    private void StopBoundsAnimation()
+    {
+        if (_boundsAnimationTimer.Enabled)
+        {
+            _boundsAnimationTimer.Stop();
+        }
+    }
+
+    private void OnBoundsAnimationTick(object? sender, EventArgs e)
+    {
+        if (IsDisposed || Disposing || !IsHandleCreated || _isMainWindowMaximized || WindowState == FormWindowState.Minimized)
+        {
+            StopBoundsAnimation();
+            return;
+        }
+
+        var elapsed = Environment.TickCount64 - _boundsAnimationStartedTick;
+        var progress = Math.Clamp(elapsed / (double)_boundsAnimationDurationMs, 0.0, 1.0);
+        // Smooth cubic ease-out matching the CSS Liquid Glass motion curve.
+        var eased = 1.0 - Math.Pow(1.0 - progress, 3.0);
+
+        var nextX = (int)Math.Round(_boundsAnimationStart.X + ((_boundsAnimationTarget.X - _boundsAnimationStart.X) * eased));
+        var nextY = (int)Math.Round(_boundsAnimationStart.Y + ((_boundsAnimationTarget.Y - _boundsAnimationStart.Y) * eased));
+        var nextWidth = (int)Math.Round(_boundsAnimationStart.Width + ((_boundsAnimationTarget.Width - _boundsAnimationStart.Width) * eased));
+        var nextHeight = (int)Math.Round(_boundsAnimationStart.Height + ((_boundsAnimationTarget.Height - _boundsAnimationStart.Height) * eased));
+
+        if (progress >= 1.0)
+        {
+            StopBoundsAnimation();
+            SetBounds(
+                _boundsAnimationTarget.X,
+                _boundsAnimationTarget.Y,
+                _boundsAnimationTarget.Width,
+                _boundsAnimationTarget.Height,
+                BoundsSpecified.All);
+            ApplyNativeWindowCorners();
+            return;
+        }
+
+        SetBounds(nextX, nextY, nextWidth, nextHeight, BoundsSpecified.All);
+    }
+
+    private void EnterStudioWindowMode()
+    {
+        if (!_isAuthWindowMode)
+        {
+            return;
+        }
+
+        StopBoundsAnimation();
+        _isAuthWindowMode = false;
+        MinimumSize = StudioMinimumSize;
+        SyncWindowBackColor();
+
+        if (_isMainWindowMaximized)
+        {
+            ApplyNativeWindowCorners();
+            SendWindowState();
+            return;
+        }
+
+        var workingArea = Screen.FromRectangle(Bounds).WorkingArea;
+        Rectangle targetBounds;
+        if (_studioRestoreBounds.Width >= StudioMinimumSize.Width
+            && _studioRestoreBounds.Height >= StudioMinimumSize.Height)
+        {
+            targetBounds = ClampDetachedPanelBounds(_studioRestoreBounds, StudioMinimumSize);
+        }
+        else
+        {
+            var width = Math.Clamp(StudioDefaultSize.Width, StudioMinimumSize.Width, workingArea.Width);
+            var height = Math.Clamp(StudioDefaultSize.Height, StudioMinimumSize.Height, workingArea.Height);
+            var x = workingArea.Left + Math.Max(0, (workingArea.Width - width) / 2);
+            var y = workingArea.Top + Math.Max(0, (workingArea.Height - height) / 2);
+            targetBounds = new Rectangle(x, y, width, height);
+        }
+
+        SetBounds(
+            targetBounds.X,
+            targetBounds.Y,
+            targetBounds.Width,
+            targetBounds.Height,
+            BoundsSpecified.All);
+        ApplyNativeWindowCorners();
+        SendWindowState();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        ApplyNativeWindowCorners();
+    }
+
+    private void ApplyNativeWindowCorners()
+    {
+        if (!IsHandleCreated)
+        {
+            return;
+        }
+
+        try
+        {
+            var preference = _isMainWindowMaximized ? DwmwcpDoNotRound : DwmwcpRound;
+            _ = DwmSetWindowAttribute(
+                Handle,
+                DwmwaWindowCornerPreference,
+                ref preference,
+                sizeof(int));
+        }
+        catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException)
+        {
+            // Older Windows versions without DWMWA_WINDOW_CORNER_PREFERENCE keep default corners.
+        }
     }
 
     private void BeginWindowDrag()
     {
+        StopBoundsAnimation();
+
         if (_isMainWindowMaximized)
         {
             ToggleMaximize();
@@ -2901,47 +3254,64 @@ public sealed class MainForm : Form
         var force = message.TryGetProperty("force", out var forceElement)
             && forceElement.ValueKind is JsonValueKind.True or JsonValueKind.False
             && forceElement.GetBoolean();
-        _ffmpegInstallCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCancellation.Token);
-        var progress = new Progress<FfmpegInstallProgress>(value => PostMessage(new
+        using var installCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCancellation.Token);
+        _ffmpegInstallCancellation = installCancellation;
+        var progress = new Progress<FfmpegInstallProgress>(value =>
         {
-            type = "ffmpeg:install:progress",
-            progress = value,
-        }));
-        try
-        {
-            var status = await _ffmpegProvisioner.EnsureReadyAsync(
-                progress,
-                force,
-                _ffmpegInstallCancellation.Token);
-            PostMessage(new { type = "ffmpeg:install:completed", status });
-            var pending = _pendingVideoImport;
-            _pendingVideoImport = null;
-            if (pending is not null)
-            {
-                await ImportVideoFileAsync(pending.FileName, pending.Mode);
-            }
-        }
-        catch (OperationCanceledException) when (_ffmpegInstallCancellation.IsCancellationRequested)
-        {
-            if (!_lifetimeCancellation.IsCancellationRequested)
-            {
-                PostMessage(new { type = "ffmpeg:install:cancelled", status = _ffmpegProvisioner.GetStatus() });
-            }
-        }
-        catch (FfmpegRuntimeException exception)
-        {
+            // Progress callbacks may run after the installer has returned on the UI thread.
+            if (_ffmpegInstallCancellation != installCancellation) return;
+
             PostMessage(new
             {
-                type = "ffmpeg:install:failed",
-                code = exception.Code,
-                message = exception.Message,
-                status = _ffmpegProvisioner.GetStatus(),
+                type = "ffmpeg:install:progress",
+                progress = value,
             });
+        });
+        FfmpegRuntimeStatus? installed = null;
+        object notification;
+        try
+        {
+            installed = await _ffmpegProvisioner.EnsureReadyAsync(
+                progress,
+                force,
+                installCancellation.Token);
+            notification = new { type = "ffmpeg:install:completed", status = installed };
+        }
+        catch (OperationCanceledException) when (installCancellation.IsCancellationRequested)
+        {
+            if (_lifetimeCancellation.IsCancellationRequested) return;
+
+            notification = new { type = "ffmpeg:install:cancelled", status = _ffmpegProvisioner.GetStatus() };
+        }
+        catch (Exception exception)
+        {
+            var installError = exception as FfmpegRuntimeException;
+            if (installError is null)
+            {
+                AppendWebViewDiagnostic("ffmpeg-install-failed", new { exception = exception.ToString() });
+            }
+
+            notification = new
+            {
+                type = "ffmpeg:install:failed",
+                code = installError?.Code ?? "FFMPEG_INSTALL_FAILED",
+                message = installError?.Message ?? "Không thể hoàn tất cài FFmpeg. Hãy thử cài lại.",
+                status = installError is null ? null : _ffmpegProvisioner.GetStatus(),
+            };
         }
         finally
         {
-            _ffmpegInstallCancellation.Dispose();
             _ffmpegInstallCancellation = null;
+        }
+
+        PostMessage(notification);
+        if (installed is null) return;
+
+        var pending = _pendingVideoImport;
+        _pendingVideoImport = null;
+        if (pending is not null)
+        {
+            await ImportVideoFileAsync(pending.FileName, pending.Mode);
         }
     }
 
@@ -3117,7 +3487,8 @@ public sealed class MainForm : Form
                 initialBounds,
                 () => GetPanelDockTarget(panelId),
                 SendPanelDockPreview,
-                DockDetachedPanel);
+                DockDetachedPanel,
+                _isLightTheme);
 
             await panelForm.WebView.EnsureCoreWebView2Async(_webViewEnvironment);
             ConfigureDetachedPanelWebView(panelForm.WebView.CoreWebView2);
@@ -3567,6 +3938,7 @@ public sealed class MainForm : Form
             panelForm.Close();
         }
         _sessionTimer.Stop();
+        StopBoundsAnimation();
         _lifetimeCancellation.Cancel();
         _ffmpegInstallCancellation?.Cancel();
         try
@@ -3600,7 +3972,9 @@ public sealed class MainForm : Form
             _webViewEnvironment.BrowserProcessExited -= OnWebViewBrowserProcessExited;
         }
         _sessionTimer.Stop();
+        StopBoundsAnimation();
         _sessionTimer.Dispose();
+        _boundsAnimationTimer.Dispose();
         _lifetimeCancellation.Cancel();
         _lifetimeCancellation.Dispose();
         _updateCoordinator.Dispose();
@@ -3615,7 +3989,7 @@ public sealed class MainForm : Form
         Controls.Add(new Label
         {
             Dock = DockStyle.Fill,
-            BackColor = Color.FromArgb(6, 10, 18),
+            BackColor = DarkWindowBackColor,
             ForeColor = Color.FromArgb(226, 232, 240),
             Font = new Font("Segoe UI", 11F),
             Padding = new Padding(32),
@@ -3628,7 +4002,8 @@ public sealed class MainForm : Form
     {
         if (message.Msg == WmNcHitTest
             && WindowState == FormWindowState.Normal
-            && !_isMainWindowMaximized)
+            && !_isMainWindowMaximized
+            && !_isAuthWindowMode)
         {
             base.WndProc(ref message);
 
@@ -3672,4 +4047,11 @@ public sealed class MainForm : Form
         int message,
         int wParam,
         int lParam);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(
+        IntPtr windowHandle,
+        int attribute,
+        ref int attributeValue,
+        int attributeSize);
 }

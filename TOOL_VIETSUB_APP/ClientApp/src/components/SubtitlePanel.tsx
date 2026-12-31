@@ -2,18 +2,22 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import {
   AudioLines,
   Captions,
+  Check,
+  ChevronDown,
   CircleAlert,
   Clock3,
   Download,
+  FileText,
   FileUp,
+  Filter,
   Gauge,
-  ListFilter,
   MessageSquareText,
-  MoreHorizontal,
+  Pencil,
   Search,
   SlidersHorizontal,
   Sparkles,
   WandSparkles,
+  X,
 } from 'lucide-react'
 import { formatClock } from '../lib/format'
 import { getVirtualRowRange, updateVirtualViewport } from '../lib/longFormVirtualization'
@@ -27,11 +31,11 @@ import {
 import type { SubtitleSegment, SubtitleTrackInfo, VoiceInfo } from '../types'
 import { IconButton, OptionPickerField, SegmentTab } from './Ui'
 
-type Filter = 'all' | 'untranslated' | 'review' | 'missing-audio' | 'invalid-translation' | 'voice-timing'
+type SubtitleFilter = 'all' | 'untranslated' | 'review' | 'missing-audio' | 'invalid-translation' | 'voice-timing'
 
 type SubtitleViewState = {
   tab: 'subtitles' | 'properties'
-  filter: Filter
+  filter: SubtitleFilter
   query: string
 }
 
@@ -57,7 +61,7 @@ const statusLabels: Record<SubtitleSegment['status'], string> = {
   translated: 'Đã dịch',
   review: 'Cần chú ý',
   'missing-audio': 'Thiếu audio',
-  'invalid-translation': 'Lỗi bản dịch',
+  'invalid-translation': 'Lỗi dịch',
 }
 
 export function SubtitlePanel({
@@ -80,16 +84,18 @@ export function SubtitlePanel({
   const subtitleViewKey = createPanelViewKey('subtitles', projectKey)
   const initialViewState = readPanelViewState<Partial<SubtitleViewState>>(subtitleViewKey, {})
   const [tab, setTab] = useState<'subtitles' | 'properties'>(initialViewState.tab ?? 'subtitles')
-  const [filter, setFilter] = useState<Filter>(initialViewState.filter ?? 'all')
+  const [filter, setFilter] = useState<SubtitleFilter>(initialViewState.filter ?? 'all')
   const [query, setQuery] = useState(initialViewState.query ?? '')
+  const [filterOpen, setFilterOpen] = useState(false)
+  const [srtMenuOpen, setSrtMenuOpen] = useState(false)
   const [draftOriginal, setDraftOriginal] = useState('')
   const [draftTranslated, setDraftTranslated] = useState('')
   const [draftSpeaker, setDraftSpeaker] = useState('speaker_1')
   const [draftVoiceId, setDraftVoiceId] = useState('')
   const subtitleBodyRef = useRef<HTMLDivElement>(null)
-  const filterTabsRef = useRef<HTMLDivElement>(null)
+  const filterPopoverRef = useRef<HTMLDivElement>(null)
+  const srtMenuRef = useRef<HTMLDivElement>(null)
   const propertiesPanelRef = useRef<HTMLDivElement>(null)
-  const filterTabsScrollKey = createPanelViewKey('subtitles', projectKey, `filter-tabs:${tab}`)
   const propertiesScrollKey = createPanelViewKey('subtitles', projectKey, `properties:${tab}`)
   const subtitleListScrollKey = createPanelViewKey(
     'subtitles',
@@ -97,20 +103,12 @@ export function SubtitlePanel({
     `list:${filter}:${query.trim().toLocaleLowerCase('vi')}`,
   )
 
-  usePersistentScrollPosition(
-    filterTabsRef,
-    filterTabsScrollKey,
-    'left',
-  )
   usePersistentScrollPosition(propertiesPanelRef, propertiesScrollKey)
 
   usePanelViewStateCapture(() => {
     writePanelViewState(subtitleViewKey, { tab, filter, query } satisfies SubtitleViewState)
     if (subtitleBodyRef.current) {
       writePanelViewState(subtitleListScrollKey, subtitleBodyRef.current.scrollTop)
-    }
-    if (filterTabsRef.current) {
-      writePanelViewState(filterTabsScrollKey, filterTabsRef.current.scrollLeft)
     }
     if (propertiesPanelRef.current) {
       writePanelViewState(propertiesScrollKey, propertiesPanelRef.current.scrollTop)
@@ -120,6 +118,31 @@ export function SubtitlePanel({
   useEffect(() => {
     writePanelViewState(subtitleViewKey, { tab, filter, query } satisfies SubtitleViewState)
   }, [filter, query, subtitleViewKey, tab])
+
+  useEffect(() => {
+    if (!filterOpen && !srtMenuOpen) return
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null
+      if (filterOpen && target && !filterPopoverRef.current?.contains(target)) {
+        setFilterOpen(false)
+      }
+      if (srtMenuOpen && target && !srtMenuRef.current?.contains(target)) {
+        setSrtMenuOpen(false)
+      }
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setFilterOpen(false)
+        setSrtMenuOpen(false)
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [filterOpen, srtMenuOpen])
 
   const visibleSegments = useMemo(() => {
     const normalizedQuery = query.trim().toLocaleLowerCase('vi')
@@ -138,6 +161,7 @@ export function SubtitlePanel({
       return matchesFilter && matchesQuery
     })
   }, [segments, filter, query])
+
   const selectedSegment = segments.find((segment) => segment.id === selectedId)
   const invalidTranslationCount = segments.filter(
     (segment) => segment.status === 'invalid-translation',
@@ -152,10 +176,6 @@ export function SubtitlePanel({
   const timingGapFittedCount = segments.filter(
     (segment) => segment.voiceTiming?.status === 'GAP_FITTED',
   ).length
-  const timingTrimmedCount = segments.filter(
-    (segment) => segment.voiceTiming
-      && segment.voiceTiming.rawDurationSeconds - segment.voiceTiming.sourceDurationSeconds > 0.05,
-  ).length
   const timingCompressedCount = segments.filter(
     (segment) => segment.voiceTiming?.status === 'COMPRESSED',
   ).length
@@ -168,22 +188,69 @@ export function SubtitlePanel({
   const untranslatedCount = activeTrack
     ? Math.max(0, activeTrack.cueCount - activeTrack.translatedCount)
     : Math.max(0, segments.length - translatedCount)
-  const activeTrackKind = activeTrack?.source === 'PADDLE_OCR_LOCAL'
-    ? 'OCR'
-    : activeTrack?.source === 'WHISPER_LOCAL'
-      ? 'Whisper'
-      : activeTrack?.source === 'IMPORTED_SRT'
-        ? 'SRT'
-        : 'phụ đề'
+
   const translateLabel = invalidTranslationCount > 0
-    ? `Dịch lại ${invalidTranslationCount} lỗi`
+    ? `Sửa (${invalidTranslationCount})`
     : untranslatedCount > 0
-      ? activeTrack && activeTrack.translatedCount > 0
-        ? `Dịch tiếp ${untranslatedCount}/${activeTrack.cueCount} · ${activeTrackKind}`
-        : `Dịch ${activeTrack?.cueCount ?? segments.length} câu · ${activeTrackKind}`
+      ? `Dịch (${untranslatedCount})`
       : timingReviewCount > 0
-        ? `Rút gọn ${timingReviewCount} câu`
-        : `Dịch lại ${activeTrackKind}`
+        ? `Rút gọn (${timingReviewCount})`
+        : 'Dịch'
+
+  const translateIsPrimary = segments.length > 0 && (untranslatedCount > 0 || invalidTranslationCount > 0 || translatedCount === 0)
+  const voiceIsPrimary = !translateIsPrimary && translatedCount > 0 && invalidTranslationCount === 0
+  const showTrackSwitcher = Boolean(
+    activeTrack && (
+      tracks.length > 1
+      || activeTrack.latestTranslationJobStatus === 'interrupted'
+      || activeTrack.voiceTimelineStale
+      || (activeTrack.voicedCueCount > 0 && !activeTrack.hasVoiceTimeline)
+    ),
+  )
+
+  const segmentTextDirty = Boolean(
+    selectedSegment && (
+      draftOriginal !== selectedSegment.original
+      || draftTranslated !== selectedSegment.translated
+    ),
+  )
+  const segmentVoiceDirty = Boolean(
+    selectedSegment && (
+      draftSpeaker.trim() !== (selectedSegment.speaker ?? 'speaker_1').trim()
+      || draftVoiceId !== (selectedSegment.voiceId ?? '')
+    ),
+  )
+  const canSaveProperties = Boolean(
+    selectedSegment
+    && !busy
+    && draftOriginal.trim()
+    && draftSpeaker.trim()
+    && (segmentTextDirty || segmentVoiceDirty),
+  )
+
+  const handleSaveProperties = () => {
+    if (!selectedSegment || !canSaveProperties) return
+    if (segmentTextDirty) {
+      onUpdateSegment(selectedSegment.cueId, draftOriginal, draftTranslated)
+    }
+    if (segmentVoiceDirty) {
+      onUpdateVoice(selectedSegment.cueId, draftSpeaker.trim(), draftVoiceId || null)
+    }
+  }
+
+  const handleEditSegment = (id: number) => {
+    onSelect(id)
+    setTab('properties')
+  }
+
+  const filterItems: Array<{ id: SubtitleFilter, label: string }> = [
+    { id: 'all', label: 'Tất cả' },
+    { id: 'untranslated', label: 'Chưa dịch' },
+    { id: 'review', label: 'Cần chú ý' },
+    { id: 'invalid-translation', label: 'Lỗi dịch' },
+    { id: 'missing-audio', label: 'Thiếu audio' },
+    { id: 'voice-timing', label: timingReviewCount ? `Thời lượng (${timingReviewCount})` : 'Thời lượng' },
+  ]
 
   useEffect(() => {
     setDraftOriginal(selectedSegment?.original ?? '')
@@ -203,226 +270,252 @@ export function SubtitlePanel({
       <div className="panel-mode-tabs panel-mode-tabs--right" role="tablist">
         <SegmentTab
           active={tab === 'subtitles'}
-          icon={<Captions size={16} />}
-          label="Phụ đề"
+          icon={<Captions size={15} />}
+          label={segments.length > 0 ? `Phụ đề (${segments.length})` : 'Phụ đề'}
           onClick={() => setTab('subtitles')}
         />
         <SegmentTab
           active={tab === 'properties'}
-          icon={<SlidersHorizontal size={16} />}
+          icon={<SlidersHorizontal size={15} />}
           label="Thuộc tính"
           onClick={() => setTab('properties')}
         />
       </div>
 
-      {activeTrack ? (
-        <div className="subtitle-track-switcher">
-          <OptionPickerField
-            label="Nguồn phụ đề đang dùng"
-            value={activeTrack.trackId}
-            disabled={busy || tracks.length < 2}
-            dialogTitle="Chọn nguồn phụ đề"
-            dialogDescription="Chọn track sẽ được dùng cho dịch, chỉnh sửa và tạo giọng."
-            options={tracks.map((track) => ({
-              value: track.trackId,
-              label: track.displayName,
-              description: `${track.translatedCount}/${track.cueCount} câu đã dịch`,
-              meta: `${track.voicedCueCount}/${track.cueCount} câu đã có giọng`,
-              badge: track.source === 'PADDLE_OCR_LOCAL'
-                ? 'OCR'
-                : track.source === 'WHISPER_LOCAL'
-                  ? 'WHISPER'
-                  : track.source === 'IMPORTED_SRT'
-                    ? 'SRT'
-                    : undefined,
-            }))}
-            onChange={onActivateTrack}
-          />
-          <small>
-            Bản dịch {activeTrack.translatedCount}/{activeTrack.cueCount} · Giọng {activeTrack.voicedCueCount}/{activeTrack.cueCount}
-          </small>
-          {activeTrack.latestTranslationJobStatus === 'interrupted' ? (
-            <p className="subtitle-track-notice is-warning">
-              <CircleAlert size={14} />
-              Job dịch của nguồn này đã bị gián đoạn. Bạn có thể tiếp tục phần còn lại.
-            </p>
-          ) : null}
-          {activeTrack.voiceTimelineStale ? (
-            <p className="subtitle-track-notice is-warning">
-              <CircleAlert size={14} />
-              Timeline giọng của nguồn này đã cũ. Hãy tạo giọng lại trước khi xuất video.
-            </p>
-          ) : activeTrack.voicedCueCount > 0 && !activeTrack.hasVoiceTimeline ? (
-            <p className="subtitle-track-notice">
-              <CircleAlert size={14} />
-              Có {activeTrack.voicedCueCount} câu đã có audio nhưng chưa có timeline giọng phù hợp.
-            </p>
-          ) : null}
-        </div>
-      ) : null}
-
-      <div className="subtitle-actions">
-        <button
-          type="button"
-          className={invalidTranslationCount > 0 ? 'is-warning' : undefined}
-          onClick={onTranslate}
-          disabled={busy || segments.length === 0}
-        >
-          <WandSparkles size={15} />
-          <span>{translateLabel}</span>
-        </button>
-        <button
-          type="button"
-          onClick={onSynthesizeVoice}
-          disabled={busy || translatedCount === 0 || invalidTranslationCount > 0}
-          title={invalidTranslationCount > 0
-            ? 'Cần dịch lại các phân đoạn lỗi trước khi tạo giọng.'
-            : undefined}
-        >
-          <AudioLines size={15} />
-          <span>Tạo giọng</span>
-        </button>
-        <button
-          type="button"
-          className="is-accent"
-          onClick={onImportSrt}
-          disabled={busy}
-        >
-          <FileUp size={15} />
-          <span>Nhập SRT</span>
-        </button>
-        <button
-          type="button"
-          onClick={onExportSrt}
-          disabled={busy || segments.length === 0}
-        >
-          <Download size={15} />
-          <span>Xuất SRT</span>
-        </button>
-      </div>
-
       {tab === 'subtitles' ? (
-        <div ref={subtitleBodyRef} className="subtitle-panel__body">
-          <div className="subtitle-heading">
-            <div>
-              <span className="eyebrow">DANH SÁCH PHỤ ĐỀ</span>
-              <small>{segments.length} phân đoạn</small>
-            </div>
-          </div>
-
-          <div className="search-row">
-            <label className="search-box">
-              <Search size={15} />
-              <input
-                type="search"
-                value={query}
-                placeholder="Tìm trong phụ đề..."
-                aria-label="Tìm trong phụ đề"
-                onChange={(event) => setQuery(event.target.value)}
-              />
-            </label>
-            <IconButton label="Tùy chọn tìm kiếm" size="small">
-              <ListFilter size={15} />
-            </IconButton>
-          </div>
-
-          <div
-            ref={filterTabsRef}
-            className="filter-tabs"
-            role="group"
-            aria-label="Lọc phụ đề"
-            onWheel={(event) => {
-              const tabs = event.currentTarget
-              const maximumScroll = tabs.scrollWidth - tabs.clientWidth
-              if (maximumScroll <= 0 || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return
-              const nextScroll = Math.max(0, Math.min(maximumScroll, tabs.scrollLeft + event.deltaY))
-              if (nextScroll === tabs.scrollLeft) return
-              tabs.scrollLeft = nextScroll
-              event.preventDefault()
-            }}
-          >
-            {[
-              { id: 'all' as const, label: 'Tất cả' },
-              { id: 'untranslated' as const, label: 'Chưa dịch' },
-              { id: 'review' as const, label: 'Cần chú ý' },
-              { id: 'invalid-translation' as const, label: 'Lỗi dịch' },
-              { id: 'missing-audio' as const, label: 'Thiếu audio' },
-              { id: 'voice-timing' as const, label: `Cảnh báo thời lượng${timingReviewCount ? ` (${timingReviewCount})` : ''}` },
-            ].map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={filter === item.id ? 'is-active' : ''}
-                onClick={() => setFilter(item.id)}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-
-          {timingAnalyzedCount > 0 ? (
-            <div className={`voice-timing-summary ${timingReviewCount > 0 ? 'has-errors' : ''}`}>
-              <div className="voice-timing-summary__title">
-                <Gauge size={14} />
-                <span>
-                  <strong>Kiểm tra khớp timeline</strong>
-                  <small>Đã cắt im lặng {timingTrimmedCount} câu · quá thời lượng vẫn tạo giọng · tối đa 1.20x</small>
-                </span>
-              </div>
-              <div className="voice-timing-summary__metrics">
-                <span><b>{timingPaddedCount}</b> thêm khoảng lặng</span>
-                <span><b>{timingGapFittedCount}</b> dùng khoảng trống</span>
-                <span><b>{timingCompressedCount}</b> tăng nhẹ</span>
-                <span className={timingReviewCount > 0 ? 'is-error' : ''}>
-                  <b>{timingReviewCount}</b> cảnh báo cần kiểm tra
-                </span>
-              </div>
+        <>
+          {showTrackSwitcher && activeTrack ? (
+            <div className="subtitle-track-switcher">
+              {tracks.length > 1 ? (
+                <OptionPickerField
+                  label="Nguồn"
+                  inline
+                  value={activeTrack.trackId}
+                  disabled={busy}
+                  dialogTitle="Chọn nguồn phụ đề"
+                  options={tracks.map((track) => ({
+                    value: track.trackId,
+                    label: track.displayName,
+                    description: `${track.translatedCount}/${track.cueCount} dịch · ${track.voicedCueCount}/${track.cueCount} giọng`,
+                    badge: track.source === 'PADDLE_OCR_LOCAL'
+                      ? 'OCR'
+                      : track.source === 'WHISPER_LOCAL'
+                        ? 'WHISPER'
+                        : track.source === 'IMPORTED_SRT'
+                          ? 'SRT'
+                          : undefined,
+                  }))}
+                  onChange={onActivateTrack}
+                />
+              ) : null}
+              {activeTrack.latestTranslationJobStatus === 'interrupted' ? (
+                <p className="subtitle-track-notice is-warning">
+                  <CircleAlert size={13} />
+                  Dịch bị gián đoạn — có thể dịch tiếp.
+                </p>
+              ) : null}
+              {activeTrack.voiceTimelineStale ? (
+                <p className="subtitle-track-notice is-warning">
+                  <CircleAlert size={13} />
+                  Giọng đã cũ — tạo lại trước khi xuất.
+                </p>
+              ) : activeTrack.voicedCueCount > 0 && !activeTrack.hasVoiceTimeline ? (
+                <p className="subtitle-track-notice">
+                  <CircleAlert size={13} />
+                  {activeTrack.voicedCueCount} câu chưa ghép timeline giọng.
+                </p>
+              ) : null}
             </div>
           ) : null}
 
-          <VirtualizedSubtitleList
-            segments={visibleSegments}
-            totalSegmentCount={segments.length}
-            selectedId={selectedId}
-            scrollHostRef={subtitleBodyRef}
-            scrollStorageKey={subtitleListScrollKey}
-            onSelect={onSelect}
-          />
-        </div>
+          <div className="subtitle-actions subtitle-actions--studio">
+            <button
+              type="button"
+              className={invalidTranslationCount > 0 ? 'is-warning' : translateIsPrimary ? 'is-accent' : undefined}
+              onClick={onTranslate}
+              disabled={busy || segments.length === 0}
+              title="Dịch phụ đề sang tiếng Việt"
+            >
+              <WandSparkles size={13} />
+              <span>{translateLabel}</span>
+            </button>
+            <button
+              type="button"
+              className={voiceIsPrimary ? 'is-accent' : undefined}
+              onClick={onSynthesizeVoice}
+              disabled={busy || translatedCount === 0 || invalidTranslationCount > 0}
+              title={invalidTranslationCount > 0
+                ? 'Cần sửa các câu lỗi dịch trước khi tạo giọng'
+                : 'Tạo giọng tiếng Việt'}
+            >
+              <AudioLines size={13} />
+              <span>Tạo giọng</span>
+            </button>
+            <div ref={srtMenuRef} className="subtitle-srt-menu">
+              <button
+                type="button"
+                className={`subtitle-srt-menu__trigger${srtMenuOpen ? ' is-open' : ''}`}
+                disabled={busy}
+                aria-haspopup="menu"
+                aria-expanded={srtMenuOpen}
+                title="Nhập hoặc xuất tệp phụ đề SRT"
+                onClick={() => setSrtMenuOpen((current) => !current)}
+              >
+                <FileText size={13} />
+                <span>SRT</span>
+                <ChevronDown size={12} aria-hidden="true" />
+              </button>
+
+              {srtMenuOpen ? (
+                <div className="subtitle-srt-menu__popover" role="menu" aria-label="Tác vụ tệp SRT">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={busy}
+                    onClick={() => {
+                      setSrtMenuOpen(false)
+                      onImportSrt()
+                    }}
+                  >
+                    <FileUp size={13} />
+                    <span>Nhập SRT</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={busy || segments.length === 0}
+                    onClick={() => {
+                      setSrtMenuOpen(false)
+                      onExportSrt()
+                    }}
+                  >
+                    <Download size={13} />
+                    <span>Xuất SRT</span>
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          <div ref={subtitleBodyRef} className="subtitle-panel__body">
+            <div className="search-row">
+              <label className="search-box">
+                <Search size={14} />
+                <input
+                  type="search"
+                  value={query}
+                  placeholder="Tìm phụ đề..."
+                  aria-label="Tìm trong phụ đề"
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+                {query ? (
+                  <button
+                    type="button"
+                    className="search-box__clear"
+                    aria-label="Xóa tìm kiếm"
+                    onClick={() => setQuery('')}
+                  >
+                    <X size={12} />
+                  </button>
+                ) : null}
+              </label>
+
+              <div ref={filterPopoverRef} className="subtitle-filter-menu">
+                <IconButton
+                  label="Lọc danh sách phụ đề"
+                  size="small"
+                  active={filterOpen || filter !== 'all'}
+                  className="subtitle-filter-menu__trigger"
+                  aria-haspopup="menu"
+                  aria-expanded={filterOpen}
+                  onClick={() => setFilterOpen((current) => !current)}
+                >
+                  <Filter size={14} />
+                  {filter !== 'all' ? <span className="header-home-filter__dot" aria-hidden="true" /> : null}
+                </IconButton>
+
+                {filterOpen ? (
+                  <div className="subtitle-filter-menu__popover" role="menu" aria-label="Lọc phụ đề">
+                    {filterItems.map((item) => {
+                      const selected = filter === item.id
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={selected}
+                          className={selected ? 'is-selected' : ''}
+                          onClick={() => {
+                            setFilter(item.id)
+                            setFilterOpen(false)
+                          }}
+                        >
+                          <span>{item.label}</span>
+                          {selected ? <Check size={13} /> : null}
+                        </button>
+                      )
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+
+            {timingAnalyzedCount > 0 && timingReviewCount > 0 ? (
+              <div className="voice-timing-summary has-errors">
+                <div className="voice-timing-summary__metrics">
+                  <span><b>{timingPaddedCount}</b> nghỉ</span>
+                  <span><b>{timingGapFittedCount}</b> mượn</span>
+                  <span><b>{timingCompressedCount}</b> nén</span>
+                  <span className="is-error"><b>{timingReviewCount}</b> cảnh báo</span>
+                </div>
+              </div>
+            ) : null}
+
+            <VirtualizedSubtitleList
+              segments={visibleSegments}
+              totalSegmentCount={segments.length}
+              selectedId={selectedId}
+              scrollHostRef={subtitleBodyRef}
+              scrollStorageKey={subtitleListScrollKey}
+              onSelect={onSelect}
+              onEdit={handleEditSegment}
+            />
+          </div>
+        </>
       ) : (
         <div ref={propertiesPanelRef} className="properties-panel">
           {selectedSegment ? (
             <>
               <div className="properties-title">
-                <span className="properties-icon"><Sparkles size={17} /></span>
-                <div>
-                  <strong>Phân đoạn {String(selectedSegment.id).padStart(2, '0')}</strong>
+                <span className="properties-icon"><Sparkles size={14} /></span>
+                <div className="properties-title__copy">
+                  <strong>Câu #{String(selectedSegment.id).padStart(2, '0')}</strong>
                   <small>{formatClock(selectedSegment.start)} — {formatClock(selectedSegment.end)}</small>
                 </div>
+                <button
+                  type="button"
+                  className="properties-back-btn"
+                  onClick={() => setTab('subtitles')}
+                >
+                  Danh sách
+                </button>
               </div>
               {selectedSegment.voiceTiming ? (
                 <div className={`voice-timing-detail voice-timing-detail--${selectedSegment.voiceTiming.severity.toLowerCase()}`}>
-                  <div><Gauge size={15} /><strong>Khớp thời lượng giọng</strong></div>
+                  <div><Gauge size={14} /><strong>Thời lượng giọng</strong></div>
                   <dl>
-                    <div><dt>WAV gốc</dt><dd>{selectedSegment.voiceTiming.rawDurationSeconds.toFixed(2)} giây</dd></div>
-                    <div><dt>Phần có giọng</dt><dd>{selectedSegment.voiceTiming.sourceDurationSeconds.toFixed(2)} giây</dd></div>
-                    <div><dt>Ô phụ đề</dt><dd>{selectedSegment.voiceTiming.targetDurationSeconds.toFixed(2)} giây</dd></div>
-                    <div><dt>Cửa sổ khả dụng</dt><dd>{selectedSegment.voiceTiming.effectiveWindowSeconds.toFixed(2)} giây</dd></div>
-                    <div><dt>Tốc độ cần</dt><dd>{selectedSegment.voiceTiming.requiredTempo.toFixed(2)}x</dd></div>
-                    <div><dt>Đã áp dụng</dt><dd>{selectedSegment.voiceTiming.appliedTempo?.toFixed(2) ?? 'Chưa áp dụng'}{selectedSegment.voiceTiming.appliedTempo ? 'x' : ''}</dd></div>
-                    <div><dt>Đã cắt im lặng</dt><dd>{Math.max(0, selectedSegment.voiceTiming.rawDurationSeconds - selectedSegment.voiceTiming.sourceDurationSeconds).toFixed(2)} giây</dd></div>
-                    <div><dt>Dùng khoảng trống</dt><dd>{selectedSegment.voiceTiming.borrowedGapSeconds.toFixed(2)} giây</dd></div>
-                    <div><dt>Tốc độ TTS</dt><dd>{selectedSegment.voiceTiming.appliedTtsSpeed}</dd></div>
-                    <div><dt>Cụm thoại</dt><dd>{selectedSegment.voiceTiming.phraseId ?? 'Riêng lẻ'}</dd></div>
+                    <div><dt>Gốc</dt><dd>{selectedSegment.voiceTiming.sourceDurationSeconds.toFixed(2)}s</dd></div>
+                    <div><dt>Mục tiêu</dt><dd>{selectedSegment.voiceTiming.targetDurationSeconds.toFixed(2)}s</dd></div>
+                    <div><dt>Tốc độ</dt><dd>{selectedSegment.voiceTiming.appliedTempo?.toFixed(2) ?? selectedSegment.voiceTiming.requiredTempo.toFixed(2)}x</dd></div>
+                    <div><dt>Mượn</dt><dd>{selectedSegment.voiceTiming.borrowedGapSeconds.toFixed(2)}s</dd></div>
                   </dl>
-                  <p>{selectedSegment.voiceTiming.message}</p>
                   {selectedSegment.voiceTiming.suggestedMaximumCharacters ? (
-                    <small>Nên rút còn khoảng {selectedSegment.voiceTiming.suggestedMaximumCharacters} ký tự hoặc tăng thời lượng cue.</small>
+                    <small>Gợi ý ≤ {selectedSegment.voiceTiming.suggestedMaximumCharacters} ký tự.</small>
                   ) : null}
                 </div>
               ) : null}
               <label>
-                <span>Nội dung gốc</span>
+                <span>Gốc</span>
                 <textarea
                   value={draftOriginal}
                   rows={3}
@@ -431,7 +524,10 @@ export function SubtitlePanel({
                 />
               </label>
               <label>
-                <span>Bản dịch tiếng Việt</span>
+                <span className="properties-panel__label-row">
+                  <span>Tiếng Việt</span>
+                  <small>{draftTranslated.trim().length} ký tự</small>
+                </span>
                 <textarea
                   value={draftTranslated}
                   rows={4}
@@ -440,7 +536,7 @@ export function SubtitlePanel({
                 />
               </label>
               <label>
-                <span>Nhân vật / speaker</span>
+                <span>Nhân vật</span>
                 <input
                   type="text"
                   value={draftSpeaker}
@@ -451,15 +547,14 @@ export function SubtitlePanel({
               </label>
               <div className="properties-panel__voice-field">
                 <OptionPickerField
-                  label="Giọng đọc riêng"
+                  label="Giọng riêng"
                   value={draftVoiceId}
                   disabled={busy || voices.length === 0}
-                  dialogTitle="Chọn giọng đọc riêng"
-                  dialogDescription="Giọng riêng sẽ được ưu tiên cho câu này trước giọng nhân vật và giọng mặc định."
+                  dialogTitle="Chọn giọng riêng"
                   searchable={voices.length > 8}
-                  searchPlaceholder="Tìm giọng đọc..."
+                  searchPlaceholder="Tìm giọng..."
                   options={[
-                    { value: '', label: 'Theo phân vai / mặc định', description: 'Dùng giọng đã cấu hình cho speaker hoặc dự án.', badge: 'MẶC ĐỊNH' },
+                    { value: '', label: 'Theo mặc định', badge: 'MẶC ĐỊNH' },
                     ...voices.map((voice) => ({
                       value: voice.voiceId,
                       label: voice.displayName,
@@ -470,42 +565,20 @@ export function SubtitlePanel({
                   ]}
                   onChange={setDraftVoiceId}
                 />
-                {selectedSegment.resolvedVoiceId ? (
-                  <small>Đang áp dụng: {voices.find((voice) => (
-                    voice.voiceId === selectedSegment.resolvedVoiceId
-                  ))?.displayName ?? selectedSegment.resolvedVoiceId}</small>
-                ) : null}
               </div>
               <button
                 type="button"
-                className="save-segment-button save-segment-button--secondary"
-                disabled={busy || !draftSpeaker.trim()}
-                onClick={() => onUpdateVoice(
-                  selectedSegment.cueId,
-                  draftSpeaker,
-                  draftVoiceId || null,
-                )}
-              >
-                Lưu nhân vật &amp; giọng
-              </button>
-              <button
-                type="button"
                 className="save-segment-button"
-                disabled={busy || !draftOriginal.trim()}
-                onClick={() => onUpdateSegment(
-                  selectedSegment.cueId,
-                  draftOriginal,
-                  draftTranslated,
-                )}
+                disabled={!canSaveProperties}
+                onClick={handleSaveProperties}
               >
-                {busy ? 'Đang lưu…' : 'Lưu thay đổi'}
+                {busy ? 'Đang lưu…' : segmentTextDirty || segmentVoiceDirty ? 'Lưu thay đổi' : 'Đã lưu'}
               </button>
             </>
           ) : (
             <div className="empty-subtitles">
-              <span><SlidersHorizontal size={25} /></span>
-              <strong>Chưa chọn phân đoạn</strong>
-              <p>Chọn một câu phụ đề để chỉnh sửa thuộc tính.</p>
+              <span><SlidersHorizontal size={22} /></span>
+              <strong>Chưa chọn câu phụ đề</strong>
             </div>
           )}
         </div>
@@ -523,6 +596,7 @@ type VirtualizedSubtitleListProps = {
   scrollHostRef: RefObject<HTMLDivElement | null>
   scrollStorageKey: string
   onSelect: (id: number) => void
+  onEdit: (id: number) => void
 }
 
 function VirtualizedSubtitleList({
@@ -532,6 +606,7 @@ function VirtualizedSubtitleList({
   scrollHostRef,
   scrollStorageKey,
   onSelect,
+  onEdit,
 }: VirtualizedSubtitleListProps) {
   const [viewport, setViewport] = useState({ scrollTop: 0, height: 600 })
   const listRef = useRef<HTMLDivElement>(null)
@@ -553,7 +628,7 @@ function VirtualizedSubtitleList({
       animationFrameRef.current = null
       const currentScrollHost = scrollHostRef.current
       if (!currentScrollHost) return
-      setViewport(current => updateVirtualViewport(
+      setViewport((current) => updateVirtualViewport(
         current,
         pendingScrollTopRef.current,
         currentScrollHost.clientHeight,
@@ -588,11 +663,8 @@ function VirtualizedSubtitleList({
     const selectionChanged = previousSelectedIdRef.current !== selectedId
     previousSelectedIdRef.current = selectedId
 
-    // Do not fight a manual scroll just because the panel re-rendered after a
-    // cue update. Bringing a card into view is only appropriate for a newly
-    // selected cue.
     if (!list || !scrollHost || selectedId === null || !selectionChanged) return
-    const index = segments.findIndex(segment => segment.id === selectedId)
+    const index = segments.findIndex((segment) => segment.id === selectedId)
     if (index < 0) return
     const hostBounds = scrollHost.getBoundingClientRect()
     const listTop = list.getBoundingClientRect().top - hostBounds.top + scrollHost.scrollTop
@@ -623,15 +695,13 @@ function VirtualizedSubtitleList({
     >
       {totalSegmentCount === 0 ? (
         <div className="empty-subtitles">
-          <span><MessageSquareText size={26} /></span>
-          <strong>Chưa có bản chép lời</strong>
-          <p>Nhập video và chọn “Nhận dạng” để bắt đầu.</p>
+          <span><MessageSquareText size={22} /></span>
+          <strong>Chưa có phụ đề</strong>
         </div>
       ) : segments.length === 0 ? (
         <div className="empty-subtitles empty-subtitles--compact">
-          <span><Search size={22} /></span>
-          <strong>Không tìm thấy kết quả</strong>
-          <p>Thử thay đổi từ khóa hoặc bộ lọc.</p>
+          <span><Search size={20} /></span>
+          <strong>Không có kết quả</strong>
         </div>
       ) : (
         <div
@@ -642,19 +712,45 @@ function VirtualizedSubtitleList({
             className="subtitle-list__virtual-window"
             style={{ transform: `translateY(${virtualRange.offsetPixels}px)` }}
           >
-            {virtualSegments.map((segment) => (
-              <button
-                type="button"
-                key={segment.id}
-                className={`subtitle-card ${selectedId === segment.id ? 'is-selected' : ''}`}
-                onClick={() => onSelect(segment.id)}
-              >
-                <span className="subtitle-card__index">{String(segment.id).padStart(2, '0')}</span>
-                <span className="subtitle-card__content">
-                  <span className="subtitle-card__meta">
-                    <time>{formatClock(segment.start)} — {formatClock(segment.end)}</time>
-                    <span className="subtitle-card__badges">
-                      {segment.voiceTiming && segment.voiceTiming.status !== 'NATURAL' ? (
+            {virtualSegments.map((segment) => {
+              const statusTitle = segment.translationWarnings?.length
+                ? `${statusLabels[segment.status]}: ${segment.translationWarnings.join(', ')}`
+                : statusLabels[segment.status]
+              return (
+                <div
+                  key={segment.id}
+                  role="button"
+                  tabIndex={0}
+                  className={`subtitle-card ${selectedId === segment.id ? 'is-selected' : ''}`}
+                  onClick={() => onSelect(segment.id)}
+                  onDoubleClick={() => onEdit(segment.id)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault()
+                      onSelect(segment.id)
+                    }
+                  }}
+                >
+                  <span className="subtitle-card__index">{String(segment.id).padStart(2, '0')}</span>
+                  <span className="subtitle-card__content">
+                    <span className="subtitle-card__meta">
+                      <span className="subtitle-card__time-wrap">
+                        <time>{formatClock(segment.start)} → {formatClock(segment.end)}</time>
+                        <span
+                          className={`subtitle-card__dot subtitle-card__dot--${segment.status}`}
+                          title={statusTitle}
+                          aria-label={statusTitle}
+                        />
+                      </span>
+                      {segment.voiceTiming && (segment.voiceTiming.status === 'REVIEW_REQUIRED' || segment.voiceTiming.status === 'INVALID') ? (
+                        <span
+                          className={`voice-timing-badge voice-timing-badge--${segment.voiceTiming.status.toLowerCase().replace('_', '-')}`}
+                          title={segment.voiceTiming.message}
+                        >
+                          {segment.voiceTiming.status === 'INVALID' ? <CircleAlert size={10} /> : <Gauge size={10} />}
+                          {formatVoiceTimingBadge(segment.voiceTiming)}
+                        </span>
+                      ) : segment.voiceTiming && segment.voiceTiming.status !== 'NATURAL' ? (
                         <span
                           className={`voice-timing-badge voice-timing-badge--${segment.voiceTiming.status.toLowerCase().replace('_', '-')}`}
                           title={segment.voiceTiming.message}
@@ -663,23 +759,27 @@ function VirtualizedSubtitleList({
                           {formatVoiceTimingBadge(segment.voiceTiming)}
                         </span>
                       ) : null}
-                      <span
-                        className={`status-badge status-badge--${segment.status}`}
-                        title={segment.translationWarnings?.length
-                          ? segment.translationWarnings.join(', ')
-                          : undefined}
-                      >
-                        {segment.status !== 'translated' ? <CircleAlert size={11} /> : null}
-                        {statusLabels[segment.status]}
-                      </span>
+                    </span>
+                    <span className="subtitle-original" title={segment.original}>{segment.original}</span>
+                    <span className="subtitle-translated" title={segment.translated || undefined}>
+                      {segment.translated || 'Chưa dịch'}
                     </span>
                   </span>
-                  <span className="subtitle-original">{segment.original}</span>
-                  <span className="subtitle-translated">{segment.translated}</span>
-                </span>
-                <MoreHorizontal size={16} className="subtitle-card__more" />
-              </button>
-            ))}
+                  <button
+                    type="button"
+                    className="subtitle-card__edit"
+                    aria-label={`Sửa câu ${segment.id}`}
+                    title="Sửa câu phụ đề"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      onEdit(segment.id)
+                    }}
+                  >
+                    <Pencil size={13} />
+                  </button>
+                </div>
+              )
+            })}
           </div>
         </div>
       )}
@@ -688,10 +788,10 @@ function VirtualizedSubtitleList({
 }
 
 function formatVoiceTimingBadge(timing: NonNullable<SubtitleSegment['voiceTiming']>) {
-  if (timing.status === 'PADDED') return `Nghỉ +${timing.paddingSeconds.toFixed(1)}s`
+  if (timing.status === 'PADDED') return `+${timing.paddingSeconds.toFixed(1)}s`
   if (timing.status === 'GAP_FITTED') return `Mượn ${timing.borrowedGapSeconds.toFixed(1)}s`
-  if (timing.status === 'COMPRESSED') return `Tăng ${timing.appliedTempo?.toFixed(2)}x`
-  if (timing.status === 'REVIEW_REQUIRED') return `Quá dài · ${timing.requiredTempo.toFixed(2)}x`
-  if (timing.status === 'INVALID') return 'Sai thời lượng'
-  return 'Tự nhiên 1.0x'
+  if (timing.status === 'COMPRESSED') return `${timing.appliedTempo?.toFixed(2)}x`
+  if (timing.status === 'REVIEW_REQUIRED') return `Quá dài ${timing.requiredTempo.toFixed(2)}x`
+  if (timing.status === 'INVALID') return 'Lỗi'
+  return '1.0x'
 }

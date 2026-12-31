@@ -1,0 +1,1272 @@
+/* ==========================================================================
+   TOOL VIETSUB — Standalone Compact Liquid Glass Auth & Shared Motion Icons
+   ========================================================================== */
+
+:root {
+  --lg-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --lg-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --lg-theme-dur: 420ms;
+}
+
+/* --------------------------------------------------------------------------
+   Shared Animated Window & Theme Icons (used in both Auth & Studio Header)
+   -------------------------------------------------------------------------- */
+
+.ui-theme-morph {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+}
+
+.ui-theme-morph__glyph {
+  position: absolute;
+  inset: 0;
+  display: block;
+  transform-origin: center;
+  transition:
+    opacity 260ms var(--lg-ease),
+    transform 380ms var(--lg-spring);
+  will-change: transform, opacity;
+}
+
+.ui-theme-morph.is-dark .ui-theme-morph__sun {
+  opacity: 1;
+  transform: rotate(0deg) scale(1);
+}
+
+.ui-theme-morph.is-dark .ui-theme-morph__moon {
+  opacity: 0;
+  transform: rotate(-88deg) scale(0.42);
+}
+
+.ui-theme-morph.is-light .ui-theme-morph__sun {
+  opacity: 0;
+  transform: rotate(88deg) scale(0.42);
+}
+
+.ui-theme-morph.is-light .ui-theme-morph__moon {
+  opacity: 1;
+  transform: rotate(0deg) scale(1);
+}
+
+.ui-win-icon {
+  display: block;
+  overflow: visible;
+  transform-origin: center;
+  transition: transform 200ms var(--lg-spring);
+}
+
+.ui-win-icon--minimize .ui-win-icon__bar {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 220ms var(--lg-spring);
+}
+
+button:hover > .ui-win-icon--minimize .ui-win-icon__bar {
+  transform: translateY(1.35px) scaleX(1.06);
+}
+
+button:active > .ui-win-icon--minimize .ui-win-icon__bar {
+  transform: translateY(2px) scaleX(0.92);
+}
+
+.ui-win-icon--maximize .ui-win-icon__front-frame {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 280ms var(--lg-spring);
+}
+
+.ui-win-icon--maximize .ui-win-icon__back-frame {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition:
+    opacity 220ms var(--lg-ease),
+    transform 280ms var(--lg-spring);
+}
+
+.ui-win-icon--maximize.is-normal .ui-win-icon__front-frame {
+  transform: translate(0, 0) scale(1);
+}
+
+.ui-win-icon--maximize.is-normal .ui-win-icon__back-frame {
+  opacity: 0;
+  transform: translate(-1.8px, 1.8px) scale(0.76);
+}
+
+.ui-win-icon--maximize.is-maximized .ui-win-icon__front-frame {
+  transform: translate(-1.05px, 1.05px) scale(0.8);
+}
+
+.ui-win-icon--maximize.is-maximized .ui-win-icon__back-frame {
+  opacity: 1;
+  transform: translate(0, 0) scale(1);
+}
+
+button:hover > .ui-win-icon--maximize.is-normal .ui-win-icon__front-frame {
+  transform: scale(1.1);
+}
+
+button:hover > .ui-win-icon--maximize.is-maximized .ui-win-icon__front-frame {
+  transform: translate(-0.75px, 0.8px) scale(0.77);
+}
+
+button:hover > .ui-win-icon--maximize.is-maximized .ui-win-icon__back-frame {
+  transform: translate(-0.35px, 0.35px) scale(0.94);
+}
+
+button:active > .ui-win-icon--maximize {
+  transform: scale(0.88);
+}
+
+.ui-win-icon--close {
+  transition: transform 260ms var(--lg-spring);
+}
+
+button:hover > .ui-win-icon--close {
+  transform: rotate(90deg) scale(1.06);
+}
+
+button:active > .ui-win-icon--close {
+  transform: rotate(90deg) scale(0.88);
+}
+
+/* --------------------------------------------------------------------------
+   Liquid Glass Auth Theme Tokens
+   -------------------------------------------------------------------------- */
+
+:root,
+[data-theme="dark"] {
+  --auth-stage-bg: radial-gradient(circle at 24% 18%, #0e1e29 0%, #09131a 55%, #070e13 100%);
+  --auth-card-bg: linear-gradient(155deg, #172833 0%, #101e27 52%, #0e1d26 100%);
+  --auth-card-border: rgba(206, 240, 250, 0.28);
+  --auth-card-shadow:
+    0 24px 56px rgba(0, 0, 0, 0.56),
+    0 4px 14px rgba(0, 0, 0, 0.34),
+    inset 0 1px 1px rgba(235, 252, 255, 0.28),
+    inset 0 -1px 1px rgba(130, 232, 248, 0.14);
+  --auth-title: #f6fbff;
+  --auth-label: #b6cbd7;
+  --auth-muted: #98b1c0;
+  --auth-placeholder: #7a95a6;
+  --auth-icon: #9ab2c0;
+  --auth-ctrl-bg: rgba(255, 255, 255, 0.08);
+  --auth-ctrl-border: rgba(208, 242, 252, 0.26);
+  --auth-ctrl-shadow:
+    0 4px 12px rgba(0, 0, 0, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  --auth-ctrl-text: #ddecf5;
+  --auth-ctrl-hover: rgba(255, 255, 255, 0.14);
+  --auth-theme-pulse: rgba(94, 232, 248, 0.45);
+  --auth-input-bg: rgba(15, 29, 38, 0.54);
+  --auth-input-border: rgba(182, 224, 240, 0.24);
+  --auth-input-border-hover: rgba(182, 224, 240, 0.38);
+  --auth-input-focus-bg: rgba(14, 30, 41, 0.74);
+  --auth-input-focus-border: rgba(88, 234, 248, 0.78);
+  --auth-input-focus-ring: rgba(66, 226, 245, 0.2);
+  --auth-input-text: #f3faff;
+  --auth-cta-border: rgba(182, 249, 255, 0.44);
+  --auth-cta-text: #06212c;
+  --auth-cta-gloss: linear-gradient(180deg, rgba(255, 255, 255, 0.5) 0%, rgba(255, 255, 255, 0.02) 100%);
+  --auth-cta-shadow:
+    0 10px 26px rgba(42, 218, 240, 0.32),
+    0 2px 6px rgba(0, 0, 0, 0.28),
+    inset 0 1px 1.5px rgba(255, 255, 255, 0.85),
+    inset 0 -2.5px 5px rgba(5, 124, 144, 0.38),
+    inset 3px 0 6px rgba(215, 253, 255, 0.42),
+    inset -3px 0 6px rgba(215, 253, 255, 0.42);
+  --auth-cta-shadow-hover:
+    0 12px 30px rgba(64, 230, 248, 0.42),
+    0 3px 8px rgba(0, 0, 0, 0.32),
+    inset 0 1px 1.5px rgba(255, 255, 255, 0.92),
+    inset 0 -2.5px 5px rgba(5, 124, 144, 0.34),
+    inset 3px 0 6px rgba(215, 253, 255, 0.5),
+    inset -3px 0 6px rgba(215, 253, 255, 0.5);
+  --auth-link: #38d2e6;
+  --auth-link-hover: #74edfa;
+  --auth-alert-bg: rgba(244, 63, 94, 0.14);
+  --auth-alert-border: rgba(251, 113, 133, 0.38);
+  --auth-alert-title: #fecdd3;
+  --auth-alert-text: #fda4af;
+}
+
+[data-theme="light"] {
+  --auth-stage-bg: radial-gradient(circle at 20% 15%, #f3f9fc 0%, #e8f2f6 55%, #e1eef3 100%);
+  --auth-card-bg: linear-gradient(160deg, #fafdff 0%, #f2f9fc 55%, #edf6fa 100%);
+  --auth-card-border: rgba(255, 255, 255, 0.92);
+  --auth-card-shadow:
+    0 20px 48px rgba(15, 65, 88, 0.14),
+    0 4px 12px rgba(15, 65, 88, 0.08),
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.98),
+    inset 0 -1px 2px rgba(142, 218, 234, 0.32);
+  --auth-title: #112330;
+  --auth-label: #1c313f;
+  --auth-muted: #526877;
+  --auth-placeholder: #7a909f;
+  --auth-icon: #5c7280;
+  --auth-ctrl-bg: rgba(255, 255, 255, 0.88);
+  --auth-ctrl-border: rgba(206, 226, 236, 0.85);
+  --auth-ctrl-shadow:
+    0 3px 10px rgba(15, 65, 90, 0.09),
+    0 1px 2px rgba(15, 65, 90, 0.05),
+    inset 0 1px 1px rgba(255, 255, 255, 0.98);
+  --auth-ctrl-text: #223846;
+  --auth-ctrl-hover: rgba(14, 148, 174, 0.1);
+  --auth-theme-pulse: rgba(14, 182, 204, 0.38);
+  --auth-input-bg: rgba(249, 253, 255, 0.6);
+  --auth-input-border: rgba(164, 198, 214, 0.62);
+  --auth-input-border-hover: rgba(122, 180, 200, 0.82);
+  --auth-input-focus-bg: rgba(255, 255, 255, 0.88);
+  --auth-input-focus-border: rgba(10, 174, 196, 0.84);
+  --auth-input-focus-ring: rgba(16, 186, 208, 0.18);
+  --auth-input-text: #102431;
+  --auth-cta-border: rgba(112, 224, 236, 0.5);
+  --auth-cta-text: #ffffff;
+  --auth-cta-gloss: linear-gradient(180deg, rgba(255, 255, 255, 0.46) 0%, rgba(255, 255, 255, 0.02) 100%);
+  --auth-cta-shadow:
+    0 9px 22px rgba(6, 168, 190, 0.3),
+    0 2px 6px rgba(10, 74, 96, 0.12),
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.76),
+    inset 0 -2.5px 5px rgba(0, 96, 118, 0.4),
+    inset 3px 0 6px rgba(190, 248, 255, 0.38),
+    inset -3px 0 6px rgba(190, 248, 255, 0.38);
+  --auth-cta-shadow-hover:
+    0 11px 26px rgba(6, 168, 190, 0.4),
+    0 3px 8px rgba(10, 74, 96, 0.14),
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.86),
+    inset 0 -2.5px 5px rgba(0, 96, 118, 0.34),
+    inset 3px 0 6px rgba(190, 248, 255, 0.48),
+    inset -3px 0 6px rgba(190, 248, 255, 0.48);
+  --auth-link: #079bb0;
+  --auth-link-hover: #057f92;
+  --auth-alert-bg: rgba(244, 63, 94, 0.08);
+  --auth-alert-border: rgba(225, 29, 72, 0.28);
+  --auth-alert-title: #9f1239;
+  --auth-alert-text: #be123c;
+}
+
+body:has(.auth-lg-shell) {
+  min-width: 0;
+}
+
+.auth-lg-shell {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  width: 100vw;
+  height: 100vh;
+  min-height: 100vh;
+  place-items: center;
+  padding: 20px;
+  overflow: auto;
+  background: #09131a;
+  font-family: "Inter Variable", "Inter", system-ui, -apple-system, sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.auth-lg-stage-layer {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  transition: opacity var(--lg-theme-dur) var(--lg-ease);
+}
+
+.auth-lg-stage-layer--dark {
+  background: radial-gradient(circle at 24% 18%, #0e1e29 0%, #09131a 55%, #070e13 100%);
+  opacity: 0;
+}
+
+.auth-lg-stage-layer--light {
+  background: radial-gradient(circle at 20% 15%, #f3f9fc 0%, #e8f2f6 55%, #e1eef3 100%);
+  opacity: 0;
+}
+
+.auth-lg-shell.is-dark .auth-lg-stage-layer--dark,
+.auth-lg-shell.is-light .auth-lg-stage-layer--light {
+  opacity: 1;
+}
+
+.auth-lg-card {
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  max-width: 348px;
+  padding: 14px 18px 16px;
+  border: 1px solid var(--auth-card-border);
+  border-radius: 22px;
+  overflow: hidden;
+  background: #101e27;
+  box-shadow: var(--auth-card-shadow);
+  transition:
+    max-width 300ms var(--lg-ease),
+    border-color var(--lg-theme-dur) var(--lg-ease),
+    box-shadow var(--lg-theme-dur) var(--lg-ease),
+    border-radius 280ms var(--lg-ease);
+}
+
+.auth-lg-card.is-window-morphing {
+  animation: auth-card-window-morph 300ms var(--lg-ease);
+}
+
+.auth-lg-card--register {
+  max-width: 368px;
+}
+
+.auth-lg-card--otp {
+  max-width: 356px;
+}
+
+/* Dual-layer gradient surfaces so Light <-> Dark crossfades without snapping */
+.auth-lg-surface {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  transition: opacity var(--lg-theme-dur) var(--lg-ease);
+}
+
+.auth-lg-surface--dark {
+  background: linear-gradient(155deg, #172833 0%, #101e27 52%, #0e1d26 100%);
+  opacity: 0;
+}
+
+.auth-lg-surface--light {
+  background: linear-gradient(160deg, #fafdff 0%, #f2f9fc 55%, #edf6fa 100%);
+  opacity: 0;
+}
+
+.auth-lg-shell.is-dark .auth-lg-surface--dark,
+.auth-lg-shell.is-light .auth-lg-surface--light {
+  opacity: 1;
+}
+
+/* Dual-layer flowing aquatic silk glass waves SVG crossfade */
+.auth-lg-waves-stack {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.auth-lg-waves {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  opacity: 0;
+  transform: scale(1.035) translateY(5px);
+  transform-origin: center;
+  transition:
+    opacity 460ms var(--lg-ease),
+    transform 540ms var(--lg-ease);
+  will-change: opacity, transform;
+}
+
+.auth-lg-waves.is-active {
+  opacity: 1;
+  transform: scale(1) translateY(0);
+}
+
+.auth-lg-content {
+  position: relative;
+  z-index: 1;
+}
+
+/* Top compact header row: Logo + Name on left, Theme + Window Pill on right */
+.auth-lg-topbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  margin-bottom: 14px;
+  transition: margin-bottom 240ms var(--lg-ease);
+}
+
+.auth-lg-card--register .auth-lg-topbar {
+  margin-bottom: 12px;
+}
+
+.auth-lg-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  user-select: none;
+}
+
+.brand-mark-orb-stage {
+  position: relative;
+  display: inline-block;
+  flex: 0 0 auto;
+}
+
+.brand-mark-orb {
+  position: absolute;
+  inset: 0;
+  display: block;
+  opacity: 0;
+  transform: scale(0.86) rotate(-14deg);
+  transform-origin: center;
+  transition:
+    opacity 360ms var(--lg-ease),
+    transform 420ms var(--lg-spring);
+  will-change: opacity, transform;
+}
+
+.brand-mark-orb.is-active {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+
+.brand-mark-orb--light {
+  filter: drop-shadow(0 2px 5px rgba(15, 118, 148, 0.16));
+}
+
+.brand-mark-orb--dark {
+  filter: drop-shadow(0 0 7px rgba(72, 224, 245, 0.32));
+}
+
+.auth-lg-brand strong {
+  color: var(--auth-title);
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: 0.015em;
+  line-height: 1;
+  white-space: nowrap;
+  transition: color 320ms var(--lg-ease);
+}
+
+.auth-lg-drag {
+  flex: 1 1 auto;
+  align-self: stretch;
+  min-width: 10px;
+  cursor: grab;
+}
+
+.auth-lg-drag:active {
+  cursor: grabbing;
+}
+
+.auth-lg-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.auth-lg-theme-btn {
+  position: relative;
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border: 1px solid var(--auth-ctrl-border);
+  border-radius: 50%;
+  background: var(--auth-ctrl-bg);
+  color: var(--auth-ctrl-text);
+  box-shadow: var(--auth-ctrl-shadow);
+  transition:
+    background-color 280ms var(--lg-ease),
+    border-color 300ms var(--lg-ease),
+    color 280ms var(--lg-ease),
+    box-shadow 300ms var(--lg-ease),
+    transform 180ms var(--lg-spring);
+}
+
+.auth-lg-theme-btn::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 1.5px solid var(--auth-theme-pulse);
+  opacity: 0;
+  transform: scale(0.8);
+  pointer-events: none;
+}
+
+.auth-lg-theme-btn.is-pulsing::after {
+  animation: auth-theme-ripple 420ms var(--lg-ease);
+}
+
+.auth-lg-theme-btn:hover {
+  background: var(--auth-ctrl-hover);
+  transform: translateY(-0.5px) scale(1.04);
+}
+
+.auth-lg-theme-btn:active {
+  transform: scale(0.92);
+}
+
+.auth-lg-win-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  height: 28px;
+  padding: 0 4px;
+  border: 1px solid var(--auth-ctrl-border);
+  border-radius: 999px;
+  background: var(--auth-ctrl-bg);
+  box-shadow: var(--auth-ctrl-shadow);
+  transition:
+    background-color 300ms var(--lg-ease),
+    border-color 300ms var(--lg-ease),
+    box-shadow 300ms var(--lg-ease);
+}
+
+.auth-lg-win-pill button {
+  display: grid;
+  width: 24px;
+  height: 22px;
+  place-items: center;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--auth-ctrl-text);
+  transition:
+    background-color 180ms var(--lg-ease),
+    color 220ms var(--lg-ease),
+    transform 180ms var(--lg-spring);
+}
+
+.auth-lg-win-pill button:hover {
+  background: var(--auth-ctrl-hover);
+}
+
+.auth-lg-win-pill button:active {
+  transform: scale(0.91);
+}
+
+.auth-lg-win-pill button.is-close:hover {
+  background: rgba(244, 63, 94, 0.88);
+  color: #ffffff;
+}
+
+/* Override global styles.css focus-visible box-shadow with crisp Liquid Glass focus rings */
+.auth-lg-theme-btn:focus-visible,
+.auth-lg-win-pill button:focus-visible,
+.auth-lg-eye-btn:focus-visible,
+.auth-lg-submit:focus-visible,
+.auth-lg-footer button:focus-visible,
+.auth-lg-otp-actions button:focus-visible,
+.auth-lg-retry:focus-visible {
+  outline: 0;
+  box-shadow:
+    0 0 0 1.5px var(--auth-input-focus-border),
+    0 0 0 4px var(--auth-input-focus-ring);
+}
+
+/* Body, Animated View Stage & Forms */
+.auth-lg-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.auth-lg-view {
+  will-change: transform, opacity;
+}
+
+.auth-lg-view--initial {
+  animation: auth-view-initial 180ms var(--lg-ease) both;
+}
+
+.auth-lg-view--forward {
+  animation: auth-view-forward 300ms var(--lg-ease) both;
+}
+
+.auth-lg-view--backward {
+  animation: auth-view-backward 300ms var(--lg-ease) both;
+}
+
+.auth-lg-view--forward .auth-lg-stagger {
+  animation: auth-stagger-forward 280ms var(--lg-ease) both;
+  animation-delay: calc(var(--stagger, 0) * 24ms);
+}
+
+.auth-lg-view--backward .auth-lg-stagger {
+  animation: auth-stagger-backward 280ms var(--lg-ease) both;
+  animation-delay: calc(var(--stagger, 0) * 24ms);
+}
+
+.auth-lg-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.auth-lg-form--register {
+  gap: 9px;
+}
+
+.auth-lg-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.auth-lg-field > span {
+  color: var(--auth-label);
+  font-size: 12px;
+  font-weight: 450;
+  line-height: 1.25;
+  letter-spacing: -0.005em;
+  transition: color 300ms var(--lg-ease);
+}
+
+.auth-lg-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--auth-input-border);
+  border-radius: 10px;
+  background: var(--auth-input-bg);
+  backdrop-filter: blur(10px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  transition:
+    border-color 220ms var(--lg-ease),
+    background-color 280ms var(--lg-ease),
+    box-shadow 220ms var(--lg-ease);
+}
+
+.auth-lg-form--register .auth-lg-input-wrap {
+  height: 35px;
+}
+
+.auth-lg-input-wrap:hover {
+  border-color: var(--auth-input-border-hover);
+}
+
+.auth-lg-input-wrap:focus-within {
+  border-color: var(--auth-input-focus-border);
+  background: var(--auth-input-focus-bg);
+  box-shadow:
+    0 0 0 3px var(--auth-input-focus-ring),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.auth-lg-field-icon {
+  flex: 0 0 auto;
+  color: var(--auth-icon);
+  transition: color 220ms var(--lg-ease), transform 220ms var(--lg-spring);
+}
+
+.auth-lg-input-wrap:focus-within .auth-lg-field-icon {
+  color: var(--auth-link);
+}
+
+.auth-lg-input-wrap input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  box-shadow: none;
+  background: transparent;
+  color: var(--auth-input-text);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: -0.005em;
+  user-select: text;
+  transition: color 300ms var(--lg-ease);
+}
+
+/* Explicitly neutralize global styles.css input:focus-visible rectangular box-shadow */
+.auth-lg-input-wrap input:focus,
+.auth-lg-input-wrap input:focus-visible {
+  outline: 0;
+  box-shadow: none;
+}
+
+.auth-lg-input-wrap input.is-masked {
+  letter-spacing: 0.1em;
+}
+
+.auth-lg-input-wrap input::placeholder {
+  color: var(--auth-placeholder);
+  letter-spacing: -0.005em;
+  transition: color 300ms var(--lg-ease);
+}
+
+.auth-lg-input-wrap input.is-masked::placeholder {
+  letter-spacing: 0.12em;
+}
+
+.auth-lg-input-wrap input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.auth-lg-eye-btn {
+  display: grid;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  margin-right: -3px;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--auth-icon);
+  transition:
+    color 180ms var(--lg-ease),
+    background-color 180ms var(--lg-ease),
+    transform 180ms var(--lg-spring);
+}
+
+.auth-lg-eye-btn:hover {
+  background: var(--auth-ctrl-hover);
+  color: var(--auth-title);
+}
+
+.auth-lg-eye-btn:active {
+  transform: scale(0.86);
+}
+
+.auth-lg-field-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.auth-lg-field-row .auth-lg-input-wrap {
+  gap: 6px;
+  padding: 0 9px;
+}
+
+/* Plump Glossy Convex Water-Capsule CTA Button with Dual-Theme Crossfade */
+.auth-lg-submit {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  height: 38px;
+  margin-top: 4px;
+  overflow: hidden;
+  border: 1px solid var(--auth-cta-border);
+  border-radius: 999px;
+  background: linear-gradient(180deg, #32d6e5 0%, #10b6ca 52%, #049bb1 100%);
+  color: var(--auth-cta-text);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  box-shadow: var(--auth-cta-shadow);
+  transition:
+    transform 180ms var(--lg-spring),
+    box-shadow 320ms var(--lg-ease),
+    border-color 320ms var(--lg-ease),
+    color 280ms var(--lg-ease),
+    filter 180ms var(--lg-ease);
+}
+
+.auth-lg-submit-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  background: linear-gradient(180deg, #62effc 0%, #37dcf0 48%, #21c4da 100%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--lg-theme-dur) var(--lg-ease);
+}
+
+.auth-lg-shell.is-dark .auth-lg-submit-bg {
+  opacity: 1;
+}
+
+.auth-lg-submit::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset: 2px 14px auto 14px;
+  height: 44%;
+  border-radius: 999px;
+  background: var(--auth-cta-gloss);
+  pointer-events: none;
+}
+
+.auth-lg-submit::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset: auto 18px 2px 18px;
+  height: 22%;
+  border-radius: 999px;
+  background: linear-gradient(0deg, rgba(255, 255, 255, 0.24) 0%, transparent 100%);
+  pointer-events: none;
+}
+
+.auth-lg-submit > :not(.auth-lg-submit-bg) {
+  position: relative;
+  z-index: 2;
+}
+
+.auth-lg-submit-arrow {
+  transition: transform 220ms var(--lg-spring);
+}
+
+.auth-lg-submit:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: var(--auth-cta-shadow-hover);
+  filter: brightness(1.03);
+}
+
+.auth-lg-submit:hover:not(:disabled) .auth-lg-submit-arrow {
+  transform: translateX(3px);
+}
+
+.auth-lg-submit:active:not(:disabled) {
+  transform: translateY(0) scale(0.985);
+}
+
+.auth-lg-submit:disabled {
+  opacity: 0.62;
+  cursor: not-allowed;
+}
+
+.auth-lg-footer {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 4px;
+  margin: 2px 0 0;
+  color: var(--auth-muted);
+  font-size: 12.5px;
+  font-weight: 400;
+  letter-spacing: -0.005em;
+  transition: color 300ms var(--lg-ease);
+}
+
+.auth-lg-footer button {
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--auth-link);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  transition:
+    color 180ms var(--lg-ease),
+    transform 160ms var(--lg-spring);
+}
+
+.auth-lg-footer button:hover:not(:disabled) {
+  color: var(--auth-link-hover);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.auth-lg-footer button:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.auth-lg-footer button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.auth-lg-retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--auth-link);
+  font-size: 12.5px;
+  font-weight: 550;
+  transition: color 180ms var(--lg-ease);
+}
+
+.auth-lg-retry:hover {
+  color: var(--auth-link-hover);
+}
+
+/* Compact Error Alert */
+.auth-lg-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 11px;
+  border: 1px solid var(--auth-alert-border);
+  border-radius: 12px;
+  background: var(--auth-alert-bg);
+  animation: auth-alert-in 240ms var(--lg-ease) both;
+  transition:
+    background-color 280ms var(--lg-ease),
+    border-color 280ms var(--lg-ease);
+}
+
+.auth-lg-alert > span {
+  display: grid;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(244, 63, 94, 0.22);
+  color: var(--auth-alert-title);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.auth-lg-alert div {
+  min-width: 0;
+}
+
+.auth-lg-alert strong {
+  display: block;
+  color: var(--auth-alert-title);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.auth-lg-alert p {
+  margin: 2px 0 0;
+  color: var(--auth-alert-text);
+  font-size: 11.5px;
+  line-height: 1.38;
+}
+
+/* Loading & OTP views inside the same compact Liquid Glass card */
+.auth-lg-loading {
+  display: grid;
+  min-height: 170px;
+  place-items: center;
+  align-content: center;
+  gap: 8px;
+  color: var(--auth-link);
+}
+
+.auth-lg-loading strong {
+  color: var(--auth-title);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.auth-lg-otp-note {
+  margin: 0;
+  color: var(--auth-muted);
+  font-size: 12.5px;
+  line-height: 1.4;
+  text-align: center;
+  transition: color 300ms var(--lg-ease);
+}
+
+.auth-lg-otp-note strong {
+  color: var(--auth-title);
+  font-weight: 600;
+}
+
+.auth-lg-otp-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.auth-lg-otp-grid input {
+  width: 100%;
+  aspect-ratio: 1;
+  border: 1px solid var(--auth-input-border);
+  border-radius: 11px;
+  background: var(--auth-input-bg);
+  color: var(--auth-input-text);
+  font-size: 19px;
+  font-weight: 680;
+  text-align: center;
+  caret-color: var(--auth-link);
+  user-select: text;
+  transition:
+    border-color 200ms var(--lg-ease),
+    background-color 240ms var(--lg-ease),
+    box-shadow 200ms var(--lg-ease),
+    transform 180ms var(--lg-spring);
+}
+
+.auth-lg-otp-grid input:focus,
+.auth-lg-otp-grid input:focus-visible {
+  outline: 0;
+  border-color: var(--auth-input-focus-border);
+  background: var(--auth-input-focus-bg);
+  box-shadow: 0 0 0 3px var(--auth-input-focus-ring);
+  transform: translateY(-1px);
+}
+
+.auth-lg-otp-expiry {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--auth-muted);
+  font-size: 12.5px;
+  transition: color 300ms var(--lg-ease);
+}
+
+.auth-lg-otp-expiry strong {
+  color: var(--auth-link);
+  font-variant-numeric: tabular-nums;
+}
+
+.auth-lg-otp-expiry.is-expired,
+.auth-lg-otp-expiry.is-expired strong {
+  color: var(--auth-alert-text);
+}
+
+.auth-lg-otp-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.auth-lg-otp-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--auth-link);
+  font-size: 12.5px;
+  font-weight: 560;
+  transition: color 180ms var(--lg-ease);
+}
+
+.auth-lg-otp-actions button:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+/* Native compact desktop window mode: the card itself IS the entire window (no outer chrome) */
+@media (max-width: 520px) {
+  .auth-lg-shell:not(.is-maximized) {
+    display: block;
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .auth-lg-shell:not(.is-maximized) .auth-lg-card {
+    max-width: none;
+    min-height: 100vh;
+    border-radius: 0;
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.28),
+      inset 0 -1px 1px rgba(130, 232, 248, 0.14);
+  }
+}
+
+@media (max-width: 320px) {
+  .auth-lg-field-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Smooth Motion Keyframes (Auth + Shared Studio Page & Theme Transitions)
+   -------------------------------------------------------------------------- */
+
+@keyframes auth-view-initial {
+  from {
+    opacity: 0.92;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes auth-view-forward {
+  from {
+    opacity: 0;
+    transform: translateX(16px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes auth-view-backward {
+  from {
+    opacity: 0;
+    transform: translateX(-16px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes auth-stagger-forward {
+  from {
+    opacity: 0;
+    transform: translateX(7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes auth-stagger-backward {
+  from {
+    opacity: 0;
+    transform: translateX(-7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes auth-alert-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes auth-theme-ripple {
+  0% {
+    opacity: 0.85;
+    transform: scale(0.84);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.42);
+  }
+}
+
+@keyframes auth-card-window-morph {
+  0% {
+    opacity: 0.88;
+    transform: scale(0.965);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* Studio page transition & smooth Light <-> Dark theme morphing */
+.app-shell {
+  animation: studio-shell-enter 260ms var(--lg-ease);
+}
+
+.studio-page-transition {
+  display: contents;
+}
+
+.studio-page-transition > * {
+  animation: studio-page-enter 230ms var(--lg-ease);
+}
+
+@keyframes studio-shell-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes studio-page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Smooth Studio-wide color morph during theme toggle (excludes video/canvas/scrubbers) */
+html[data-theme-transitioning="true"] .app-shell,
+html[data-theme-transitioning="true"] .app-header,
+html[data-theme-transitioning="true"] .studio-titlebar,
+html[data-theme-transitioning="true"] .studio-navbar,
+html[data-theme-transitioning="true"] .studio-nav-tabs button,
+html[data-theme-transitioning="true"] .studio-window-actions button,
+html[data-theme-transitioning="true"] .header-project-pill,
+html[data-theme-transitioning="true"] .header-home-search,
+html[data-theme-transitioning="true"] .header-tool-btn,
+html[data-theme-transitioning="true"] .header-import-pill,
+html[data-theme-transitioning="true"] .home-workspace,
+html[data-theme-transitioning="true"] .home-project-card,
+html[data-theme-transitioning="true"] .voice-workspace,
+html[data-theme-transitioning="true"] .account-view,
+html[data-theme-transitioning="true"] .panel,
+html[data-theme-transitioning="true"] .editor-layout,
+html[data-theme-transitioning="true"] .timeline-shell {
+  transition:
+    background-color 320ms var(--lg-ease),
+    color 280ms var(--lg-ease),
+    border-color 320ms var(--lg-ease),
+    box-shadow 320ms var(--lg-ease) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-theme-morph__glyph,
+  .ui-win-icon,
+  .ui-win-icon__bar,
+  .ui-win-icon__front-frame,
+  .ui-win-icon__back-frame,
+  .auth-lg-stage-layer,
+  .auth-lg-card,
+  .auth-lg-surface,
+  .auth-lg-waves,
+  .brand-mark-orb,
+  .auth-lg-brand strong,
+  .auth-lg-theme-btn,
+  .auth-lg-win-pill,
+  .auth-lg-win-pill button,
+  .auth-lg-input-wrap,
+  .auth-lg-field-icon,
+  .auth-lg-eye-btn,
+  .auth-lg-submit,
+  .auth-lg-submit-bg,
+  .auth-lg-submit-arrow,
+  .auth-lg-footer,
+  .auth-lg-footer button,
+  .auth-lg-otp-grid input {
+    transition: none !important;
+  }
+
+  .auth-lg-card.is-window-morphing,
+  .auth-lg-theme-btn.is-pulsing::after,
+  .auth-lg-view--initial,
+  .auth-lg-view--forward,
+  .auth-lg-view--backward,
+  .auth-lg-view--forward .auth-lg-stagger,
+  .auth-lg-view--backward .auth-lg-stagger,
+  .auth-lg-alert,
+  .app-shell,
+  .studio-page-transition > * {
+    animation: none !important;
+  }
+}

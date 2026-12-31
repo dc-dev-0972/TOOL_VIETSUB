@@ -139,6 +139,104 @@ public sealed class FfmpegRuntimeProvisionerTests : IDisposable
     }
 
     [Fact]
+    public async Task EnsureReadyAsync_RetriesMovingStagedToolsWithoutDownloadingAgain()
+    {
+        var archive = CreateArchive(includeFfmpeg: true, includeFfprobe: true);
+        var handler = new StaticResponseHandler(archive);
+        using var http = new HttpClient(handler);
+        using var provisioner = new FfmpegRuntimeProvisioner(
+            CreatePaths(), http, CreatePackage(archive), (_, _, _) => Task.CompletedTask);
+
+        var installReports = 0;
+        var progress = new InlineProgress<FfmpegInstallProgress>(update =>
+        {
+            if (update.Phase != "INSTALL") return;
+
+            if (++installReports == 1)
+            {
+                File.WriteAllText(provisioner.ManagedDirectory, "Conflicting file");
+            }
+            else
+            {
+                File.Delete(provisioner.ManagedDirectory);
+            }
+        });
+
+        var status = await provisioner.EnsureReadyAsync(progress, force: false, CancellationToken.None);
+
+        Assert.True(status.Ready);
+        Assert.True(status.Managed);
+        Assert.Equal(2, installReports);
+        Assert.Equal(1, handler.RequestCount);
+    }
+
+    [Fact]
+    public async Task EnsureReadyAsync_WhenFinalizingFailsRestoresPreviousInstallation()
+    {
+        var archive = CreateArchive(includeFfmpeg: true, includeFfprobe: true);
+        var paths = CreatePaths();
+        var originalPackage = CreatePackage(archive);
+        using var http = new HttpClient(new StaticResponseHandler(archive));
+        using (var initial = new FfmpegRuntimeProvisioner(paths, http, originalPackage, (_, _, _) => Task.CompletedTask))
+        {
+            await initial.EnsureReadyAsync(null, force: false, CancellationToken.None);
+        }
+
+        var settingsPath = Path.Combine(paths.RootDirectory, "ffmpeg.settings.json");
+        using var settingsLock = new FileStream(settingsPath, FileMode.Create, FileAccess.ReadWrite, FileShare.Read);
+        using var provisioner = new FfmpegRuntimeProvisioner(
+            paths,
+            http,
+            originalPackage with { Version = "test-replacement" },
+            (_, _, _) => Task.CompletedTask);
+
+        var exception = await Assert.ThrowsAsync<FfmpegRuntimeException>(() =>
+            provisioner.EnsureReadyAsync(null, force: true, CancellationToken.None));
+
+        Assert.Equal("FFMPEG_SETTINGS_SAVE_FAILED", exception.Code);
+        var restored = provisioner.GetStatus();
+        Assert.True(restored.Managed);
+        Assert.Equal(originalPackage.Version, restored.Version);
+        Assert.Empty(Directory.GetDirectories(Path.Combine(paths.RootDirectory, "Tools"), ".ffmpeg-backup-*"));
+    }
+
+    [Fact]
+    public async Task EnsureReadyAsync_ConcurrentInstallerCannotChangeFilesOwnedByActiveInstall()
+    {
+        var archive = CreateArchive(includeFfmpeg: true, includeFfprobe: true);
+        var paths = CreatePaths();
+        var package = CreatePackage(archive);
+        var validating = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var continueInstall = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var http = new HttpClient(new StaticResponseHandler(archive));
+        using var first = new FfmpegRuntimeProvisioner(paths, http, package, (_, _, token) =>
+        {
+            validating.TrySetResult();
+            return continueInstall.Task.WaitAsync(token);
+        });
+        using var second = new FfmpegRuntimeProvisioner(paths, http, package, (_, _, _) => Task.CompletedTask);
+
+        var install = first.EnsureReadyAsync(null, force: false, CancellationToken.None);
+        try
+        {
+            await validating.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var exception = await Assert.ThrowsAsync<FfmpegRuntimeException>(() =>
+                second.EnsureReadyAsync(null, force: true, CancellationToken.None));
+
+            Assert.Equal("FFMPEG_INSTALL_BUSY", exception.Code);
+            Assert.True(File.Exists(Path.Combine(paths.RootDirectory, "Temp", "ffmpeg", $"ffmpeg-{package.Version}.zip.partial")));
+        }
+        finally
+        {
+            continueInstall.TrySetResult();
+            await install;
+        }
+
+        Assert.True((await install).Managed);
+    }
+
+    [Fact]
     public async Task EnsureReadyAsync_WhenCancelledRemovesPartialAndStagingFiles()
     {
         var archive = CreateArchive(includeFfmpeg: true, includeFfprobe: true);
@@ -205,13 +303,19 @@ public sealed class FfmpegRuntimeProvisionerTests : IDisposable
 
     private sealed class StaticResponseHandler(byte[] content) : HttpMessageHandler
     {
+        public int RequestCount { get; private set; }
+
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
-            CancellationToken cancellationToken) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            CancellationToken cancellationToken)
         {
-            RequestMessage = request,
-            Content = new ByteArrayContent(content),
-        });
+            RequestCount++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                RequestMessage = request,
+                Content = new ByteArrayContent(content),
+            });
+        }
     }
 
     private sealed class FlakyResponseHandler(byte[] content) : HttpMessageHandler

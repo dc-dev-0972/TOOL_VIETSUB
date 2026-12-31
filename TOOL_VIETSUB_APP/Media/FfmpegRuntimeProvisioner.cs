@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Security.Cryptography;
@@ -43,6 +44,9 @@ public sealed class FfmpegRuntimeException(string code, string message, Exceptio
 
 public sealed class FfmpegRuntimeProvisioner : IDisposable
 {
+    private const int SharingViolation = unchecked((int)0x80070020);
+    private const int LockViolation = unchecked((int)0x80070021);
+
     public static readonly FfmpegRuntimePackage DefaultPackage = new(
         "9.0.1",
         new Uri("https://github.com/GyanD/codexffmpeg/releases/download/9.0.1/ffmpeg-9.0.1-essentials_build.zip"),
@@ -54,6 +58,13 @@ public sealed class FfmpegRuntimeProvisioner : IDisposable
     private static readonly HashSet<string> AllowedDownloadHosts = new(
         ["gyan.dev", "www.gyan.dev", "github.com", "release-assets.githubusercontent.com"],
         StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan[] DirectoryMoveRetryDelays =
+    [
+        TimeSpan.FromMilliseconds(100),
+        TimeSpan.FromMilliseconds(300),
+        TimeSpan.FromMilliseconds(700),
+        TimeSpan.FromMilliseconds(1500),
+    ];
     private readonly AppPaths _paths;
     private readonly FfmpegRuntimeSettingsStore _settings;
     private readonly FfmpegRuntimePackage _package;
@@ -133,17 +144,23 @@ public sealed class FfmpegRuntimeProvisioner : IDisposable
             current = GetStatus();
             if (current.Ready && !force) return current;
 
-            EnsureDiskSpace();
             var temporaryRoot = Path.Combine(_paths.RootDirectory, "Temp", "ffmpeg");
             var installParent = Path.GetDirectoryName(ManagedDirectory)
                 ?? throw new FfmpegRuntimeException("FFMPEG_INSTALL_FAILED", "Thư mục cài FFmpeg không hợp lệ.");
-            Directory.CreateDirectory(temporaryRoot);
-            Directory.CreateDirectory(installParent);
 
             var partialPath = Path.Combine(temporaryRoot, $"ffmpeg-{_package.Version}.zip.partial");
             var stagingPath = Path.Combine(installParent, $".ffmpeg-staging-{Guid.NewGuid():N}");
+            FileStream? installLock = null;
             try
             {
+                Directory.CreateDirectory(temporaryRoot);
+                installLock = OpenInstallLock(temporaryRoot);
+                current = GetStatus();
+                if (current.Ready && !force) return current;
+
+                EnsureDiskSpace();
+                Directory.CreateDirectory(installParent);
+
                 progress?.Report(CreateProgress("DOWNLOAD", 0, "Đang kết nối nguồn tải FFmpeg an toàn.", 0));
                 await DownloadAndVerifyAsync(partialPath, progress, cancellationToken);
                 progress?.Report(CreateProgress("EXTRACT", 82, "Đang giải nén FFmpeg và FFprobe.", _package.ArchiveSizeBytes));
@@ -155,18 +172,7 @@ public sealed class FfmpegRuntimeProvisioner : IDisposable
                     cancellationToken);
                 await WriteMetadataAsync(stagingPath, cancellationToken);
                 progress?.Report(CreateProgress("INSTALL", 96, "Đang hoàn tất cài đặt an toàn.", _package.ArchiveSizeBytes));
-                SwapManagedDirectory(stagingPath);
-                _settings.Clear();
-                var installed = GetStatus();
-                if (!File.Exists(Path.Combine(ManagedDirectory, "ffmpeg.exe"))
-                    || !File.Exists(Path.Combine(ManagedDirectory, "ffprobe.exe"))
-                    || !File.Exists(MarkerPath)
-                    || !installed.Ready)
-                {
-                    throw new FfmpegRuntimeException(
-                        "FFMPEG_VALIDATION_FAILED",
-                        "FFmpeg đã tải nhưng App chưa thể sử dụng bộ công cụ vừa cài.");
-                }
+                var installed = await InstallStagedDirectoryAsync(stagingPath, installParent, progress, cancellationToken);
 
                 WriteLog("FFMPEG_INSTALL_COMPLETED", _package.Version);
                 progress?.Report(CreateProgress("READY", 100, "FFmpeg đã sẵn sàng.", _package.ArchiveSizeBytes));
@@ -179,7 +185,7 @@ public sealed class FfmpegRuntimeProvisioner : IDisposable
             }
             catch (FfmpegRuntimeException exception)
             {
-                WriteLog(exception.Code, exception.Message);
+                WriteLog(exception.Code, exception.ToString());
                 throw;
             }
             catch (Exception exception) when (exception is HttpRequestException
@@ -187,7 +193,7 @@ public sealed class FfmpegRuntimeProvisioner : IDisposable
                 or UnauthorizedAccessException
                 or InvalidDataException)
             {
-                WriteLog("FFMPEG_INSTALL_FAILED", exception.GetType().Name);
+                WriteLog("FFMPEG_INSTALL_FAILED", exception.ToString());
                 throw new FfmpegRuntimeException(
                     "FFMPEG_INSTALL_FAILED",
                     "Không thể cài FFmpeg. Hãy kiểm tra mạng, dung lượng đĩa và phần mềm bảo vệ máy.",
@@ -195,13 +201,36 @@ public sealed class FfmpegRuntimeProvisioner : IDisposable
             }
             finally
             {
-                TryDeleteFile(partialPath);
-                TryDeleteDirectory(stagingPath, installParent);
+                if (installLock is not null)
+                {
+                    using (installLock)
+                    {
+                        TryDeleteFile(partialPath);
+                        TryDeleteDirectory(stagingPath, installParent);
+                    }
+                }
             }
         }
         finally
         {
             _gate.Release();
+        }
+    }
+
+    private static FileStream OpenInstallLock(string temporaryRoot)
+    {
+        try
+        {
+            return new FileStream(
+                Path.Combine(temporaryRoot, ".install.lock"),
+                FileMode.OpenOrCreate,
+                FileAccess.ReadWrite,
+                FileShare.None);
+        }
+        catch (IOException exception) when (exception.HResult is SharingViolation or LockViolation)
+        {
+            throw new FfmpegRuntimeException(
+                "FFMPEG_INSTALL_BUSY", "Một cửa sổ khác đang cài FFmpeg. Hãy đợi lượt cài đó hoàn tất.", exception);
         }
     }
 
@@ -335,34 +364,104 @@ public sealed class FfmpegRuntimeProvisioner : IDisposable
             cancellationToken);
     }
 
-    private void SwapManagedDirectory(string stagingPath)
+    private async Task<FfmpegRuntimeStatus> InstallStagedDirectoryAsync(
+        string stagingPath,
+        string parent,
+        IProgress<FfmpegInstallProgress>? progress,
+        CancellationToken cancellationToken)
     {
-        var parent = Path.GetDirectoryName(ManagedDirectory)!;
         var backupPath = Path.Combine(parent, $".ffmpeg-backup-{Guid.NewGuid():N}");
         var movedExisting = false;
+        var installedStaging = false;
         try
         {
             if (Directory.Exists(ManagedDirectory))
             {
-                Directory.Move(ManagedDirectory, backupPath);
+                await MoveInstallDirectoryAsync(ManagedDirectory, backupPath, progress, cancellationToken);
                 movedExisting = true;
             }
 
-            Directory.Move(stagingPath, ManagedDirectory);
+            await MoveInstallDirectoryAsync(stagingPath, ManagedDirectory, progress, cancellationToken);
+            installedStaging = true;
+
+            if (!File.Exists(Path.Combine(ManagedDirectory, "ffmpeg.exe"))
+                || !File.Exists(Path.Combine(ManagedDirectory, "ffprobe.exe"))
+                || !File.Exists(MarkerPath))
+            {
+                throw new FfmpegRuntimeException(
+                    "FFMPEG_VALIDATION_FAILED",
+                    "Thư mục cài đặt thiếu tệp FFmpeg cần thiết.");
+            }
+
+            _settings.Clear();
+            var installed = GetStatus();
+            if (!installed.Ready)
+            {
+                throw new FfmpegRuntimeException(
+                    "FFMPEG_VALIDATION_FAILED",
+                    "FFmpeg đã tải nhưng App chưa thể sử dụng bộ công cụ vừa cài.");
+            }
+
+            if (movedExisting) TryDeleteDirectory(backupPath, parent);
+            return installed;
         }
         catch
         {
-            if (!Directory.Exists(ManagedDirectory) && movedExisting && Directory.Exists(backupPath))
+            try
             {
-                Directory.Move(backupPath, ManagedDirectory);
-                movedExisting = false;
+                if (installedStaging)
+                {
+                    await MoveInstallDirectoryAsync(ManagedDirectory, stagingPath, null, CancellationToken.None);
+                }
+
+                if (movedExisting)
+                {
+                    await MoveInstallDirectoryAsync(backupPath, ManagedDirectory, null, CancellationToken.None);
+                }
+            }
+            catch (FfmpegRuntimeException rollbackException)
+            {
+                WriteLog("FFMPEG_INSTALL_ROLLBACK_FAILED", $"{backupPath}: {rollbackException}");
             }
 
             throw;
         }
-        finally
+    }
+
+    private async Task MoveInstallDirectoryAsync(
+        string source,
+        string destination,
+        IProgress<FfmpegInstallProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
         {
-            if (movedExisting) TryDeleteDirectory(backupPath, parent);
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                Directory.Move(source, destination);
+                return;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                var detail = $"{source} -> {destination}: 0x{exception.HResult:X8} {exception.Message}";
+                if (attempt >= DirectoryMoveRetryDelays.Length)
+                {
+                    throw new FfmpegRuntimeException(
+                        "FFMPEG_INSTALL_DIRECTORY_FAILED",
+                        "Không thể chuyển FFmpeg vào thư mục cài đặt. Hãy kiểm tra quyền ghi và đóng chương trình đang sử dụng FFmpeg.",
+                        new IOException(detail, exception));
+                }
+
+                WriteLog("FFMPEG_DIRECTORY_MOVE_RETRY", detail);
+                if (attempt == 0)
+                {
+                    progress?.Report(CreateProgress(
+                        "INSTALL", 96, "Đang thử lại thao tác với thư mục cài FFmpeg.", _package.ArchiveSizeBytes));
+                }
+
+                await Task.Delay(DirectoryMoveRetryDelays[attempt], cancellationToken);
+            }
         }
     }
 
@@ -389,8 +488,7 @@ public sealed class FfmpegRuntimeProvisioner : IDisposable
             RedirectStandardError = true,
         };
         startInfo.ArgumentList.Add("-version");
-        using var process = Process.Start(startInfo)
-            ?? throw new FfmpegRuntimeException("FFMPEG_VALIDATION_FAILED", $"Không thể chạy {expectedTool}.");
+        using var process = StartVersionCheck(startInfo, expectedTool);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         var outputTask = process.StandardOutput.ReadToEndAsync(timeout.Token);
@@ -411,6 +509,20 @@ public sealed class FfmpegRuntimeProvisioner : IDisposable
             || !(output + error).Contains(expectedTool + " version", StringComparison.OrdinalIgnoreCase))
         {
             throw new FfmpegRuntimeException("FFMPEG_VALIDATION_FAILED", $"{expectedTool} vừa tải không hoạt động hợp lệ.");
+        }
+    }
+
+    private static Process StartVersionCheck(ProcessStartInfo startInfo, string expectedTool)
+    {
+        try
+        {
+            return Process.Start(startInfo)
+                ?? throw new FfmpegRuntimeException("FFMPEG_VALIDATION_FAILED", $"Không thể chạy {expectedTool}.");
+        }
+        catch (Win32Exception exception)
+        {
+            throw new FfmpegRuntimeException(
+                "FFMPEG_VALIDATION_FAILED", $"Windows không thể chạy {expectedTool} vừa tải.", exception);
         }
     }
 

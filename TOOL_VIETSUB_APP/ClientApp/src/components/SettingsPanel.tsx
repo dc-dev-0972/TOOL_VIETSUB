@@ -15,7 +15,6 @@ import {
   Plus,
   RotateCcw,
   ScanLine,
-  Sparkles,
   Square,
   Trash2,
   Type,
@@ -44,7 +43,7 @@ import {
 } from '../lib/panelViewState'
 import { SubtitleStyleEditor } from './SubtitleStyleEditor'
 import { TranslationSettingsEditor } from './TranslationSettingsEditor'
-import { OptionPickerField, SectionCard, SegmentTab, Toggle } from './Ui'
+import { OptionPickerField, SectionCard, SegmentTab } from './Ui'
 
 type SettingsPanelProps = {
   projectKey?: string
@@ -145,8 +144,8 @@ function DubbingSettingsContent({
   )
   const [speed, setSpeed] = useState(initialViewState.speed ?? settings?.speed ?? 0)
   const [defaultCollapsed, setDefaultCollapsed] = useState(initialViewState.defaultCollapsed ?? false)
-  const [speakerCollapsed, setSpeakerCollapsed] = useState(initialViewState.speakerCollapsed ?? false)
-  const [advancedCollapsed, setAdvancedCollapsed] = useState(initialViewState.advancedCollapsed ?? false)
+  const [speakerCollapsed, setSpeakerCollapsed] = useState(initialViewState.speakerCollapsed ?? speakers.length === 0)
+  const [advancedCollapsed, setAdvancedCollapsed] = useState(initialViewState.advancedCollapsed ?? true)
   const settingsVersion = settings
     ? JSON.stringify([settings.defaultVoiceId, settings.speakerVoiceIds, settings.speed])
     : ''
@@ -239,24 +238,12 @@ function DubbingSettingsContent({
 
   return (
     <div className="dubbing-settings">
-      <section className="dubbing-settings__intro" aria-labelledby="dubbing-settings-title">
-        <div>
-          <span className="dubbing-settings__eyebrow">GIỌNG ĐỌC THUYẾT MINH</span>
-          <h2 id="dubbing-settings-title">Chọn giọng và phân vai</h2>
-          <p>Chọn giọng mặc định cho toàn bộ video, sau đó gán giọng riêng cho từng speaker khi cần.</p>
-        </div>
-        <div className="dubbing-settings__metrics" aria-label="Tóm tắt phân vai">
-          <span><strong>{speakers.length}</strong> speaker</span>
-          <span><strong>{assignedCount}</strong> đã phân vai</span>
-        </div>
-      </section>
-
       <SectionCard
-        title="GIỌNG MẶC ĐỊNH"
-        icon={<AudioWaveform size={16} />}
+        title="Giọng mặc định"
+        icon={<AudioWaveform size={15} />}
         collapsed={defaultCollapsed}
         onToggle={() => setDefaultCollapsed((value) => !value)}
-        badge="BẮT BUỘC"
+        summary={selectedVoice?.displayName ?? 'Chưa chọn'}
       >
         <div className="dubbing-default-voice">
           <OptionPickerField
@@ -278,10 +265,10 @@ function DubbingSettingsContent({
               </span>
               <span className="dubbing-selected-voice__copy">
                 <strong>{selectedVoice.displayName}</strong>
-                <small>{selectedVoice.gender} · {selectedVoice.region} · {selectedVoice.style}</small>
+                <small>{selectedVoice.gender} · {selectedVoice.region}</small>
               </span>
               <span className={`dubbing-voice-status${selectedVoice.installed || selectedVoice.isCloud ? ' is-ready' : ''}`}>
-                {selectedVoice.isCloud ? 'ONLINE' : selectedVoice.installed ? 'SẴN SÀNG' : 'CHƯA CÀI'}
+                {selectedVoice.isCloud ? 'Online' : selectedVoice.installed ? 'Sẵn sàng' : 'Chưa cài'}
               </span>
               {renderPreviewButton(selectedVoice.voiceId)}
               {selectedVoice.requiresInstall && !selectedVoice.installed ? (
@@ -295,25 +282,22 @@ function DubbingSettingsContent({
                 </button>
               ) : null}
             </div>
-          ) : (
-            <p className="dubbing-settings__notice">Chọn một giọng để các câu chưa phân vai có thể tạo audio.</p>
-          )}
+          ) : null}
           {selectedVoice?.isCloud && !settings.fptApiKeyConfigured ? (
             <p className="dubbing-settings__notice dubbing-settings__notice--warning">
-              Giọng online cần API key FPT.AI. Bạn vẫn có thể lưu lựa chọn và cấu hình key trong Kho giọng.
+              Cần API key FPT.AI trong Kho giọng để dùng giọng online.
             </p>
           ) : null}
         </div>
       </SectionCard>
 
       <SectionCard
-        title="PHÂN VAI THEO SPEAKER"
-        icon={<Users size={16} />}
+        title="Phân vai speaker"
+        icon={<Users size={15} />}
         collapsed={speakerCollapsed}
         onToggle={() => setSpeakerCollapsed((value) => !value)}
-        badge={`${assignedCount}/${speakers.length || 0}`}
+        summary={`${assignedCount}/${speakers.length}`}
       >
-        <p className="dubbing-settings__section-helper">Mỗi speaker có thể dùng giọng khác nhau. Để trống nếu muốn dùng giọng mặc định.</p>
         {speakers.length ? (
           <div className="dubbing-speaker-list">
             {speakers.map((speaker) => {
@@ -351,19 +335,19 @@ function DubbingSettingsContent({
             })}
           </div>
         ) : (
-          <p className="voice-empty-note">Chưa có speaker trong danh sách phụ đề. Giọng mặc định vẫn được dùng.</p>
+          <p className="voice-empty-note">Chưa có speaker trong phụ đề.</p>
         )}
       </SectionCard>
 
       <SectionCard
-        title="TỐC ĐỘ VÀ ĐỒNG BỘ"
-        icon={<Gauge size={16} />}
+        title="Tốc độ & đồng bộ"
+        icon={<Gauge size={15} />}
         collapsed={advancedCollapsed}
         onToggle={() => setAdvancedCollapsed((value) => !value)}
-        badge="AN TOÀN"
+        summary={speed === 0 ? 'Tự nhiên' : speed > 0 ? `+${speed}` : `${speed}`}
       >
         <label className="dubbing-speed-control">
-          <span><Gauge size={14} /> Tốc độ giọng đọc: <strong>{speed > 0 ? `+${speed}` : speed}</strong></span>
+          <span><Gauge size={14} /> Tốc độ đọc: <strong>{speed > 0 ? `+${speed}` : speed}</strong></span>
           <input
             type="range"
             min={-3}
@@ -373,32 +357,22 @@ function DubbingSettingsContent({
             disabled={busy}
             onChange={(event) => setSpeed(Number(event.target.value))}
           />
-          <div className="dubbing-speed-control__scale"><span>Chậm hơn</span><span>Tự nhiên</span><span>Nhanh hơn</span></div>
+          <div className="dubbing-speed-control__scale"><span>Chậm</span><span>Tự nhiên</span><span>Nhanh</span></div>
         </label>
         <div className="voice-timeline-policy">
-          <Gauge size={17} />
+          <Gauge size={16} />
           <div>
             <strong>Khớp timeline an toàn</strong>
             <small>
-              {settings.phraseSynthesisEnabled ? 'Tạo giọng liền mạch theo cụm thoại' : 'Tạo riêng từng cue'} ·{' '}
-              {settings.trimSilenceEnabled ? 'tự cắt im lặng đầu/cuối' : 'giữ nguyên WAV'} · tận dụng tối đa{' '}
-              {(settings.timelineMaximumBorrowMilliseconds / 1000).toFixed(1)} giây khoảng trống · ưu tiên không quá{' '}
-              {settings.timelinePreferredTempo.toFixed(2)}x.
+              {settings.phraseSynthesisEnabled ? 'Theo cụm thoại' : 'Từng cue'} ·{' '}
+              mượn tối đa {(settings.timelineMaximumBorrowMilliseconds / 1000).toFixed(1)}s · ≤ {settings.timelinePreferredTempo.toFixed(2)}x
             </small>
           </div>
-          <span>Không làm chậm</span>
         </div>
       </SectionCard>
 
-      <div className="dubbing-settings__tip">
-        <CheckCircle2 size={16} />
-        <div>
-          <strong>{isDirty ? 'Có thay đổi chưa lưu' : 'Thiết lập đã được lưu'}</strong>
-          <p>Chọn “Lưu phân vai” trước khi tạo giọng để áp dụng lựa chọn mới cho video.</p>
-        </div>
-      </div>
       <div className="dubbing-settings__save-row">
-        <span>{assignedCount} speaker dùng giọng riêng · tốc độ {speed > 0 ? `+${speed}` : speed}</span>
+        <span>{assignedCount} giọng riêng · tốc độ {speed > 0 ? `+${speed}` : speed}</span>
         <button
           type="button"
           className="voice-save-button"
@@ -406,7 +380,7 @@ function DubbingSettingsContent({
           onClick={() => onSave(defaultVoiceId, normalizeSpeakerVoiceIds(speakerVoiceIds), speed)}
         >
           <CheckCircle2 size={14} />
-          {isDirty ? 'Lưu phân vai' : 'Đã lưu'}
+          {isDirty ? 'Lưu thiết lập' : 'Đã lưu'}
         </button>
       </div>
     </div>
@@ -416,6 +390,20 @@ function DubbingSettingsContent({
 const terminalStates = ['completed', 'cancelled']
 
 const formatTokenCount = (value: number) => new Intl.NumberFormat('vi-VN').format(Math.max(0, value))
+
+const translationProviderLabels: Record<TranslationSettingsInfo['provider'], string> = {
+  local: 'Local',
+  openai: 'OpenAI',
+  gemini: 'Gemini',
+  deepseek: 'DeepSeek',
+  groq: 'Groq',
+}
+
+const translationQualityLabels: Record<TranslationSettingsInfo['qualityMode'], string> = {
+  fast: 'Nhanh',
+  balanced: 'Cân bằng',
+  high: 'Cao',
+}
 
 const workflowStatusLabel = (job: LocalJobInfo | null, completedLabel: string) => {
   if (!job) return null
@@ -474,10 +462,10 @@ export function SettingsPanel({
     initialViewState.subtitleInputMode
       ?? (ocrJob && !transcriptionJob ? 'ocr' : canPrepareAudio ? 'audio' : 'ocr')
   ))
-  const [inputCollapsed, setInputCollapsed] = useState(initialViewState.inputCollapsed ?? false)
-  const [translationCollapsed, setTranslationCollapsed] = useState(initialViewState.translationCollapsed ?? false)
-  const [removalCollapsed, setRemovalCollapsed] = useState(initialViewState.removalCollapsed ?? false)
-  const [styleCollapsed, setStyleCollapsed] = useState(initialViewState.styleCollapsed ?? false)
+  const [inputCollapsed] = useState(initialViewState.inputCollapsed ?? false)
+  const [translationCollapsed, setTranslationCollapsed] = useState(initialViewState.translationCollapsed ?? true)
+  const [removalCollapsed, setRemovalCollapsed] = useState(initialViewState.removalCollapsed ?? true)
+  const [styleCollapsed, setStyleCollapsed] = useState(initialViewState.styleCollapsed ?? true)
 
   usePanelViewStateCapture(() => {
     writePanelViewState(settingsViewKey, {
@@ -512,9 +500,8 @@ export function SettingsPanel({
   const removalRegions = getSubtitleRemovalRegions(subtitleRemoval)
   const isAudioWorkflow = subtitleInputMode === 'audio'
   const isOcrWorkflow = subtitleInputMode === 'ocr'
-  const sourceLabel = isAudioWorkflow ? 'Âm thanh · Whisper' : 'Chữ trên video · OCR'
-  const audioWorkflowStatus = workflowStatusLabel(transcriptionJob, 'Đã có transcript')
-  const ocrWorkflowStatus = workflowStatusLabel(ocrJob, 'Đã có kết quả OCR')
+  const audioWorkflowStatus = workflowStatusLabel(transcriptionJob, 'Sẵn sàng')
+  const ocrWorkflowStatus = workflowStatusLabel(ocrJob, 'Sẵn sàng')
 
   useEffect(() => {
     if (!canPrepareAudio && canRunOcr) {
@@ -587,16 +574,7 @@ export function SettingsPanel({
       <div ref={panelScrollRef} className="panel-scroll">
         {mode === 'subtitle' ? (
           <>
-        <section className="subtitle-input-method" aria-labelledby="subtitle-input-method-title">
-          <div className="subtitle-input-method__heading">
-            <div>
-              <span className="subtitle-input-method__eyebrow">NGUỒN TẠO PHỤ ĐỀ</span>
-              <h2 id="subtitle-input-method-title">Chọn cách tạo phụ đề</h2>
-              <p>Chọn một trong hai hướng: nghe âm thanh hoặc đọc chữ đã có sẵn trên video.</p>
-            </div>
-            <span className="subtitle-input-method__current">{sourceLabel}</span>
-          </div>
-
+        <section className="subtitle-input-method subtitle-input-method--compact" aria-label="Nguồn tạo phụ đề">
           <div className="subtitle-input-method__options" role="radiogroup" aria-label="Nguồn tạo phụ đề">
             <button
               type="button"
@@ -605,17 +583,11 @@ export function SettingsPanel({
               className={`subtitle-input-method__option${isAudioWorkflow ? ' is-selected' : ''}`}
               disabled={!canPrepareAudio || jobBusy}
               onClick={() => setSubtitleInputMode('audio')}
-              title={!canPrepareAudio ? 'Video không có audio để nhận dạng' : undefined}
+              title={!canPrepareAudio ? 'Video không có audio' : 'Nhận dạng giọng nói (Whisper Local)'}
             >
-              <span className="subtitle-input-method__option-icon"><AudioWaveform size={17} /></span>
-              <span className="subtitle-input-method__option-copy">
-                <strong>Từ âm thanh</strong>
-                <span>Nhận dạng giọng nói</span>
-                <small>Nghe audio bằng Whisper để tạo transcript.</small>
-                <em>Whisper · Local</em>
-                {audioWorkflowStatus ? <span className="subtitle-input-method__option-status">{audioWorkflowStatus}</span> : null}
-              </span>
-              {isAudioWorkflow ? <CheckCircle2 className="subtitle-input-method__check" size={16} /> : null}
+              <AudioWaveform size={14} />
+              <span>Âm thanh</span>
+              {audioWorkflowStatus ? <em>{audioWorkflowStatus}</em> : null}
             </button>
 
             <button
@@ -625,58 +597,30 @@ export function SettingsPanel({
               className={`subtitle-input-method__option${isOcrWorkflow ? ' is-selected' : ''}`}
               disabled={!canRunOcr || jobBusy}
               onClick={() => setSubtitleInputMode('ocr')}
+              title="Quét chữ cứng trên video (PaddleOCR Local)"
             >
-              <span className="subtitle-input-method__option-icon"><ScanLine size={17} /></span>
-              <span className="subtitle-input-method__option-copy">
-                <strong>Từ chữ trên video</strong>
-                <span>Quét OCR phụ đề cứng</span>
-                <small>Đọc chữ trong khung hình bằng PaddleOCR.</small>
-                <em>PaddleOCR · Local</em>
-                {ocrWorkflowStatus ? <span className="subtitle-input-method__option-status">{ocrWorkflowStatus}</span> : null}
-              </span>
-              {isOcrWorkflow ? <CheckCircle2 className="subtitle-input-method__check" size={16} /> : null}
+              <ScanLine size={14} />
+              <span>Quét OCR</span>
+              {ocrWorkflowStatus ? <em>{ocrWorkflowStatus}</em> : null}
             </button>
           </div>
-
-          {!canPrepareAudio && canRunOcr ? (
-            <div className="subtitle-input-method__notice" role="status">
-              <ScanLine size={14} /> Video không có audio; OCR là lựa chọn phù hợp cho video này.
-            </div>
-          ) : null}
-
-          <ol className="subtitle-input-steps" aria-label="Các bước tạo phụ đề">
-            <li className="is-active" aria-current="step">
-              <span>1</span>
-              {isAudioWorkflow ? 'Nhận dạng giọng nói' : 'Chọn vùng & quét OCR'}
-            </li>
-            <li><span>2</span> Dịch sang tiếng Việt</li>
-            <li><span>3</span> Kiểu phụ đề Việt</li>
-          </ol>
         </section>
 
         {isAudioWorkflow ? (
-          <SectionCard
-            title="NHẬN DẠNG GIỌNG NÓI"
-            icon={<AudioWaveform size={16} />}
-            collapsed={inputCollapsed}
-            onToggle={() => setInputCollapsed((value) => !value)}
-            badge="BƯỚC 1"
-          >
+          <div className="settings-inspector-group" aria-label="Cấu hình nhận dạng giọng nói">
             <OptionPickerField
-              label="NGÔN NGỮ GỐC"
+              label="Ngôn ngữ"
+              inline
               value={sourceLanguageCode}
               disabled={jobBusy}
-              helper="Ngôn ngữ dùng cho Whisper và bộ dịch."
-              dialogDescription="Ngôn ngữ này được dùng để nhận dạng âm thanh và chọn model dịch phù hợp."
               options={[
                 ...(!['auto', 'zh', 'en'].includes(sourceLanguageCode) ? [{
                   value: sourceLanguageCode,
                   label: `Đã phát hiện: ${sourceLanguageCode}`,
-                  description: 'Ngôn ngữ này chưa được hỗ trợ dịch trực tiếp.',
                 }] : []),
-                { value: 'auto', label: 'Tự động phát hiện', description: 'Để Whisper tự nhận biết ngôn ngữ trong audio.', badge: 'KHUYẾN NGHỊ' },
-                { value: 'zh', label: 'Tiếng Trung', description: 'Phù hợp với video tiếng Trung.' },
-                { value: 'en', label: 'Tiếng Anh', description: 'Phù hợp với video tiếng Anh.' },
+                { value: 'auto', label: 'Tự động', badge: 'KHUYẾN NGHỊ' },
+                { value: 'zh', label: 'Tiếng Trung' },
+                { value: 'en', label: 'Tiếng Anh' },
               ]}
               onChange={(value) => onLanguageSettingsChange(
                 value,
@@ -685,38 +629,29 @@ export function SettingsPanel({
               )}
             />
 
-            <div className="field-group">
-              <span className="field-label">MÔ HÌNH NHẬN DẠNG</span>
-              <div className="option-picker-static">
+            <div className="field-group field-group--inline">
+              <span className="field-label">Mô hình</span>
+              <div className="option-picker-static option-picker-static--inline">
                 <span>Whisper Base</span>
-                <em>LOCAL · KHUYẾN NGHỊ</em>
+                <em>LOCAL</em>
               </div>
-              <span className="field-helper">Whisper Base chạy hoàn toàn trên máy.</span>
             </div>
-          </SectionCard>
+          </div>
         ) : (
-          <SectionCard
-            title="QUÉT OCR PHỤ ĐỀ CỨNG"
-            icon={<ScanLine size={16} />}
-            collapsed={inputCollapsed}
-            onToggle={() => setInputCollapsed((value) => !value)}
-            badge="BƯỚC 1–2"
-          >
+          <div className="settings-inspector-group" aria-label="Cấu hình quét OCR">
             <OptionPickerField
-              label="NGÔN NGỮ GỐC"
+              label="Ngôn ngữ"
+              inline
               value={sourceLanguageCode}
               disabled={jobBusy}
-              helper="Ngôn ngữ dùng cho OCR và bộ dịch."
-              dialogDescription="Ngôn ngữ gốc giúp OCR và bộ dịch hiểu đúng nội dung của video."
               options={[
                 ...(!['auto', 'zh', 'en'].includes(sourceLanguageCode) ? [{
                   value: sourceLanguageCode,
                   label: `Đã phát hiện: ${sourceLanguageCode}`,
-                  description: 'Ngôn ngữ này chưa được hỗ trợ dịch trực tiếp.',
                 }] : []),
-                { value: 'auto', label: 'Tự động phát hiện', description: 'Dùng ngôn ngữ OCR đã chọn để xử lý.', badge: 'KHUYẾN NGHỊ' },
-                { value: 'zh', label: 'Tiếng Trung', description: 'Phù hợp với phụ đề cứng tiếng Trung.' },
-                { value: 'en', label: 'Tiếng Anh', description: 'Phù hợp với phụ đề cứng tiếng Anh.' },
+                { value: 'auto', label: 'Tự động', badge: 'KHUYẾN NGHỊ' },
+                { value: 'zh', label: 'Tiếng Trung' },
+                { value: 'en', label: 'Tiếng Anh' },
               ]}
               onChange={(value) => onLanguageSettingsChange(
                 value,
@@ -725,52 +660,35 @@ export function SettingsPanel({
               )}
             />
 
-            <div className="ocr-region-setting">
-              <div>
-                <span><ScanLine size={16} /> VÙNG QUÉT OCR</span>
-                <strong>
-                  X {Math.round(ocrRegion.x * 100)}% · Y {Math.round(ocrRegion.y * 100)}% ·{' '}
-                  {Math.round(ocrRegion.width * 100)}% × {Math.round(ocrRegion.height * 100)}%
-                </strong>
-                <small>Chỉ vùng nằm trong khung này được gửi vào PaddleOCR.</small>
+            <div className="field-group field-group--inline">
+              <span className="field-label">Vùng quét</span>
+              <div className="ocr-region-inline">
+                <span
+                  className="ocr-region-inline__coords"
+                  title={`Vùng quét: ${Math.round(ocrRegion.x * 100)}%, ${Math.round(ocrRegion.y * 100)}% · ${Math.round(ocrRegion.width * 100)}×${Math.round(ocrRegion.height * 100)}%`}
+                >
+                  {Math.round(ocrRegion.x * 100)}%, {Math.round(ocrRegion.y * 100)}%
+                </span>
+                <button
+                  type="button"
+                  className="ocr-region-inline__btn"
+                  disabled={!canRunOcr || jobBusy}
+                  onClick={onSelectOcrRegion}
+                >
+                  Chọn vùng
+                </button>
               </div>
-              <button
-                type="button"
-                disabled={!canRunOcr || jobBusy}
-                onClick={onSelectOcrRegion}
-              >
-                Chọn vùng trên video
-              </button>
             </div>
 
             <OptionPickerField
-              label="NGÔN NGỮ OCR"
-              value={ocrLanguageCode}
-              disabled={jobBusy}
-              helper="Tự động sẽ dùng ngôn ngữ gốc đã chọn ở trên."
-              dialogDescription="Chọn ngôn ngữ chữ xuất hiện trong vùng quét phụ đề cứng."
-              options={[
-                { value: 'auto', label: 'Theo ngôn ngữ gốc', description: 'Tự động đồng bộ với lựa chọn ngôn ngữ gốc.', badge: 'KHUYẾN NGHỊ' },
-                { value: 'zh', label: 'Tiếng Trung', description: 'PaddleOCR V5 cho chữ Trung.' },
-                { value: 'en', label: 'Tiếng Anh', description: 'PaddleOCR V5 cho chữ Anh.' },
-              ]}
-              onChange={(value) => onLanguageSettingsChange(
-                sourceLanguageCode,
-                value,
-                ocrProcessingProfile,
-              )}
-            />
-
-            <OptionPickerField
-              label="TỐC ĐỘ OCR"
+              label="Tốc độ"
+              inline
               value={ocrProcessingProfile}
               disabled={jobBusy}
-              helper="Chỉ gọi PaddleOCR khi nội dung chữ thay đổi; chế độ chính xác quét mốc thời gian dày hơn."
-              dialogDescription="Chọn mức cân bằng giữa thời gian quét và độ chi tiết của mốc phụ đề."
               options={[
-                { value: 'FAST', label: 'Nhanh', description: 'Phù hợp với video dài hoặc cần xem kết quả nhanh.', badge: 'VIDEO DÀI' },
-                { value: 'BALANCED', label: 'Cân bằng', description: 'Cân bằng giữa tốc độ và độ chính xác.', badge: 'KHUYẾN NGHỊ' },
-                { value: 'ACCURATE', label: 'Chính xác', description: 'Quét dày mốc thời gian, phù hợp phụ đề ngắn.' },
+                { value: 'FAST', label: 'Nhanh' },
+                { value: 'BALANCED', label: 'Cân bằng', badge: 'KHUYẾN NGHỊ' },
+                { value: 'ACCURATE', label: 'Chính xác' },
               ]}
               onChange={(value) => onLanguageSettingsChange(
                 sourceLanguageCode,
@@ -778,15 +696,37 @@ export function SettingsPanel({
                 value,
               )}
             />
-          </SectionCard>
+
+            <OptionPickerField
+              label="Chữ OCR"
+              inline
+              value={ocrLanguageCode}
+              disabled={jobBusy}
+              options={[
+                { value: 'auto', label: 'Theo gốc', badge: 'KHUYẾN NGHỊ' },
+                { value: 'zh', label: 'Tiếng Trung' },
+                { value: 'en', label: 'Tiếng Anh' },
+              ]}
+              onChange={(value) => onLanguageSettingsChange(
+                sourceLanguageCode,
+                value,
+                ocrProcessingProfile,
+              )}
+            />
+          </div>
         )}
 
+        <div className="settings-section-divider" aria-hidden="true" />
+
+        <div className="settings-accordion-stack">
         <SectionCard
-          title="DỊCH SANG TIẾNG VIỆT"
-          icon={<Languages size={16} />}
+          title="Dịch tiếng Việt"
+          icon={<Languages size={15} />}
           collapsed={translationCollapsed}
           onToggle={() => setTranslationCollapsed((value) => !value)}
-          badge={isOcrWorkflow ? 'BƯỚC 3' : 'BƯỚC 2'}
+          summary={translationSettings.provider === 'local'
+            ? translationProviderLabels.local
+            : `${translationProviderLabels[translationSettings.provider]} · ${translationQualityLabels[translationSettings.qualityMode]}`}
         >
           <TranslationSettingsEditor
             settings={translationSettings}
@@ -795,70 +735,48 @@ export function SettingsPanel({
             disabled={jobBusy}
             onSave={onTranslationSettingsChange}
           />
-
-          <div className="panel-tip">
-            <Sparkles size={16} />
-            <div>
-              <strong>Dịch theo cảnh, giữ đúng từng cue</strong>
-              <p>Cloud dùng câu trước/sau, glossary và bản dịch đã duyệt; local vẫn là chế độ riêng tư.</p>
-            </div>
-          </div>
         </SectionCard>
 
         <SectionCard
-          title="KIỂU PHỤ ĐỀ VIỆT"
-          icon={<Type size={16} />}
-          collapsed={styleCollapsed}
-          onToggle={() => setStyleCollapsed((value) => !value)}
-          badge="TÙY CHỈNH"
-        >
-          <SubtitleStyleEditor
-            style={subtitleStyle}
-            disabled={jobBusy}
-            onChange={onSubtitleStyleChange}
-          />
-          <div className="panel-tip panel-tip--subtitle-style">
-            <Type size={16} />
-            <div>
-              <strong>Có thể kéo chữ ngay trên preview</strong>
-              <p>Phím mũi tên di chuyển chính xác; Shift cộng phím mũi tên để di chuyển nhanh hơn.</p>
-            </div>
-          </div>
-        </SectionCard>
-
-        <SectionCard
-          title="XÓA PHỤ ĐỀ GỐC"
-          icon={<Eraser size={16} />}
+          title="Che phụ đề gốc"
+          icon={<Eraser size={15} />}
           collapsed={removalCollapsed}
           onToggle={() => setRemovalCollapsed((value) => !value)}
-          badge="XUẤT VIDEO"
+          summary={subtitleRemoval.mode === 'blur' ? 'Làm mờ' : 'Che mềm'}
+          headerControl={(
+            <button
+              type="button"
+              role="switch"
+              aria-checked={subtitleRemoval.enabled}
+              aria-label={subtitleRemoval.enabled ? 'Tắt che phụ đề gốc' : 'Bật che phụ đề gốc'}
+              className="section-card__inline-switch"
+              disabled={jobBusy}
+              onClick={(event) => {
+                event.stopPropagation()
+                const enabled = !subtitleRemoval.enabled
+                const regions = getSubtitleRemovalRegions(subtitleRemoval)
+                onSubtitleRemovalChange(withSubtitleRemovalRegions(
+                  { ...subtitleRemoval, enabled },
+                  enabled && regions.length === 0
+                    ? [createSubtitleRemovalRegion(0)]
+                    : regions,
+                ))
+              }}
+            >
+              <span className={`switch ${subtitleRemoval.enabled ? 'is-checked' : ''}`} aria-hidden="true">
+                <span className="switch-thumb" />
+              </span>
+            </button>
+          )}
         >
-          <Toggle
-            checked={subtitleRemoval.enabled}
-            disabled={jobBusy}
-            label="Che phụ đề Trung đã dính vào video"
-            description="Áp dụng trên preview và khi xuất; video nguồn không bị thay đổi"
-            icon={<Eraser size={17} />}
-            onChange={(enabled) => {
-              const regions = getSubtitleRemovalRegions(subtitleRemoval)
-              onSubtitleRemovalChange(withSubtitleRemovalRegions(
-                { ...subtitleRemoval, enabled },
-                enabled && regions.length === 0
-                  ? [createSubtitleRemovalRegion(0)]
-                  : regions,
-              ))
-            }}
-          />
-
           <OptionPickerField
-            label="KIỂU XỬ LÝ"
+            label="Kiểu che"
+            inline
             value={subtitleRemoval.mode}
             disabled={!subtitleRemoval.enabled || jobBusy}
-            helper="Làm mờ phù hợp nền chuyển động; nền tối che chữ mạnh hơn"
-            dialogDescription="Chọn cách che phụ đề gốc khi preview và xuất video."
             options={[
-              { value: 'blur', label: 'Làm mờ vùng phụ đề', description: 'Hòa trộn với nền chuyển động, tự nhiên hơn.', badge: 'KHUYẾN NGHỊ' },
-              { value: 'cover', label: 'Che mềm hòa trộn', description: 'Giữ độ che ổn định hơn trên nền phức tạp.', badge: 'TỰ NHIÊN' },
+              { value: 'blur', label: 'Làm mờ', badge: 'KHUYẾN NGHỊ' },
+              { value: 'cover', label: 'Che mềm' },
             ]}
             onChange={(value) => onSubtitleRemovalChange({
               ...subtitleRemoval,
@@ -866,58 +784,47 @@ export function SettingsPanel({
             })}
           />
 
-          <div className="subtitle-removal-summary">
-            <div>
-              <strong>Vùng xử lý trên preview</strong>
-              <span>
-                X {Math.round(subtitleRemoval.x * 100)}% · Y {Math.round(subtitleRemoval.y * 100)}% ·{' '}
-                {Math.round(subtitleRemoval.width * 100)}×{Math.round(subtitleRemoval.height * 100)}%
-              </span>
-            </div>
-            <button
-              type="button"
-              disabled={jobBusy}
-              onClick={() => onSubtitleRemovalChange({
-                ...subtitleRemoval,
-                x: 0.05,
-                y: 0.70,
-                width: 0.90,
-                height: 0.16,
-                regions: [{
-                  id: 'primary',
-                  x: 0.05,
-                  y: 0.70,
-                  width: 0.90,
-                  height: 0.16,
-                }],
-              })}
-            >
-              Đặt lại
-            </button>
-          </div>
-
           <div className="subtitle-removal-regions">
             <div className="subtitle-removal-regions__heading">
-              <div>
-                <strong>{removalRegions.length} vùng che</strong>
-                <span>Tối đa {maxSubtitleRemovalRegions} vùng trên một video</span>
+              <strong>{removalRegions.length}/{maxSubtitleRemovalRegions} vùng</strong>
+              <div className="subtitle-removal-regions__btns">
+                <button
+                  type="button"
+                  disabled={jobBusy}
+                  onClick={() => onSubtitleRemovalChange({
+                    ...subtitleRemoval,
+                    x: 0.05,
+                    y: 0.70,
+                    width: 0.90,
+                    height: 0.16,
+                    regions: [{
+                      id: 'primary',
+                      x: 0.05,
+                      y: 0.70,
+                      width: 0.90,
+                      height: 0.16,
+                    }],
+                  })}
+                >
+                  Đặt lại
+                </button>
+                <button
+                  type="button"
+                  className="subtitle-removal-add"
+                  disabled={jobBusy || removalRegions.length >= maxSubtitleRemovalRegions}
+                  onClick={addRemovalRegion}
+                >
+                  <Plus size={13} />
+                  Thêm
+                </button>
               </div>
-              <button
-                type="button"
-                className="subtitle-removal-add"
-                disabled={jobBusy || removalRegions.length >= maxSubtitleRemovalRegions}
-                onClick={addRemovalRegion}
-              >
-                <Plus size={14} />
-                Thêm vùng che
-              </button>
             </div>
             <div className="subtitle-removal-region-list">
               {removalRegions.map((region, index) => (
                 <div className="subtitle-removal-region-item" key={region.id}>
                   <span className="subtitle-removal-region-index">{index + 1}</span>
                   <span className="subtitle-removal-region-size">
-                    X {Math.round(region.x * 100)} · Y {Math.round(region.y * 100)} ·{' '}
+                    {Math.round(region.x * 100)}, {Math.round(region.y * 100)} ·{' '}
                     {Math.round(region.width * 100)}×{Math.round(region.height * 100)}%
                   </span>
                   <button
@@ -933,22 +840,26 @@ export function SettingsPanel({
               ))}
             </div>
           </div>
-
-          <div className="panel-tip panel-tip--removal">
-            <ScanLine size={16} />
-            <div>
-              <strong>Kéo khung xanh ngay trên video</strong>
-              <p>Đặt khung phủ hết chữ Trung và phần viền đen, không cần bao phủ phụ đề Việt.</p>
-            </div>
-          </div>
         </SectionCard>
 
-        <div className="panel-tip">
-          <Sparkles size={16} />
-          <div>
-            <strong>Mẹo chất lượng</strong>
-            <p>Duyệt transcript trước khi tạo giọng để hạn chế sai tên riêng.</p>
-          </div>
+        <SectionCard
+          title="Kiểu phụ đề"
+          icon={<Type size={15} />}
+          collapsed={styleCollapsed}
+          onToggle={() => setStyleCollapsed((value) => !value)}
+          summary={(
+            <span className="settings-style-summary">
+              <span className="settings-style-summary__aa">Aa</span>
+              <span>{subtitleStyle.fontFamily} {subtitleStyle.fontSizePercent.toFixed(1)}%</span>
+            </span>
+          )}
+        >
+          <SubtitleStyleEditor
+            style={subtitleStyle}
+            disabled={jobBusy}
+            onChange={onSubtitleStyleChange}
+          />
+        </SectionCard>
         </div>
           </>
         ) : (
@@ -965,79 +876,65 @@ export function SettingsPanel({
         )}
       </div>
 
-      {mode === 'subtitle' ? <footer className="panel-footer processing-footer">
+      {mode === 'subtitle' ? <footer className="panel-footer processing-footer processing-footer--studio">
         {modelDownloadPercent !== null ? (
           <div className="processing-footer__status" aria-live="polite">
-            <LoaderCircle className="spin" size={17} />
-            <div>
-              <strong>Đang chuẩn bị AI local</strong>
-              <span>{Math.round(modelDownloadPercent)}% · tải và kiểm tra gói local</span>
+            <LoaderCircle className="spin" size={14} />
+            <div className="processing-footer__copy">
+              <strong>Đang chuẩn bị AI local · {Math.round(modelDownloadPercent)}%</strong>
             </div>
           </div>
         ) : displayJob ? (
           <div className="processing-footer__status" aria-live="polite">
             <span className={`job-state-dot job-state-dot--${displayJob.status}`} />
-            <div>
+            <div className="processing-footer__copy">
               <strong>{jobTitle()}</strong>
-              <span title={displayJob.errorMessage ?? undefined}>
+              <span title={displayJob.errorMessage ?? displayJob.progressMessage ?? undefined}>
                 {displayJob.status === 'failed' && displayJob.errorCode
                   ? `${displayJob.errorCode} · ${displayJob.errorMessage ?? 'Không có mô tả lỗi'}`
-                  : `${Math.round(displayJob.progressPercent)}% · ${displayJob.currentStep ?? displayJob.jobType}`}
+                  : displayJob.progressMessage
+                    ? `${Math.round(displayJob.progressPercent)}% · ${displayJob.progressMessage}`
+                    : `${Math.round(displayJob.progressPercent)}% · ${displayJob.currentStep ?? displayJob.jobType}`}
               </span>
-              {displayJob.progressMessage && displayJob.status !== 'failed' ? (
-                <span title={displayJob.progressMessage}>{displayJob.progressMessage}</span>
-              ) : null}
               {displayJob.translationMetrics && displayJob.jobType === 'TRANSLATE_CLOUD' ? (
                 <span>
                   {formatTokenCount(displayJob.translationMetrics.inputTokens + displayJob.translationMetrics.outputTokens)} token
-                  {' · '}{displayJob.translationMetrics.apiRequests} request
+                  {' · '}{displayJob.translationMetrics.apiRequests} req
                   {displayJob.translationMetrics.cacheHitScenes > 0
-                    ? ` · ${displayJob.translationMetrics.cacheHitScenes} cache hit`
-                    : ''}
-                  {displayJob.translationMetrics.autoRepairedCues > 0
-                    ? ` · sửa ${displayJob.translationMetrics.autoRepairedCues} cue`
-                    : ''}
-                  {displayJob.translationMetrics.skippedCues > 0
-                    ? ` · chú ý ${displayJob.translationMetrics.skippedCues} cue`
+                    ? ` · ${displayJob.translationMetrics.cacheHitScenes} cache`
                     : ''}
                 </span>
               ) : null}
               {displayJob.voiceMetrics && displayJob.jobType.startsWith('SYNTHESIZE_VOICE_') ? (
                 <span>
-                  {displayJob.jobType === 'SYNTHESIZE_VOICE_CLOUD'
-                    ? `${formatTokenCount(displayJob.voiceMetrics.submittedCharacters)} ký tự đã gửi · ${displayJob.voiceMetrics.apiRequests} request · `
-                    : ''}
                   {displayJob.voiceMetrics.completedCues}/{displayJob.voiceMetrics.totalCues} cue
-                  {displayJob.voiceMetrics.cacheHitCues > 0
-                    ? ` · ${displayJob.voiceMetrics.cacheHitCues} cache hit`
-                    : ''}
                   {(displayJob.voiceMetrics.timingWarningCues ?? 0) > 0
-                    ? ` · cảnh báo thời lượng ${displayJob.voiceMetrics.timingWarningCues}`
+                    ? ` · ${displayJob.voiceMetrics.timingWarningCues} cảnh báo`
                     : ''}
                 </span>
               ) : null}
               {displayJob.recognitionMetrics && displayJob.status === 'completed' ? (
                 <span>
-                  {(displayJob.recognitionMetrics.elapsedSeconds / 60).toFixed(1)} phút xử lý
-                  {' · '}{displayJob.recognitionMetrics.realtimeFactor > 0
-                    ? `${(1 / displayJob.recognitionMetrics.realtimeFactor).toFixed(1)}x thời gian thực`
-                    : 'đã hoàn tất'}
-                  {displayJob.recognitionMetrics.reusedFrames > 0
-                    ? ` · bỏ qua ${displayJob.recognitionMetrics.reusedFrames} frame trùng`
+                  {(displayJob.recognitionMetrics.elapsedSeconds / 60).toFixed(1)} phút
+                  {displayJob.recognitionMetrics.realtimeFactor > 0
+                    ? ` · ${(1 / displayJob.recognitionMetrics.realtimeFactor).toFixed(1)}x`
                     : ''}
                 </span>
               ) : null}
             </div>
           </div>
         ) : (
-          <div className="processing-footer__status">
-            <span className="job-state-dot" />
-            <div>
-              <strong>{isAudioWorkflow ? 'Chưa tạo phụ đề từ âm thanh' : 'Chưa quét phụ đề bằng OCR'}</strong>
-              <span>{isAudioWorkflow ? 'Whisper chạy local; model chỉ tải một lần' : 'Chọn vùng chữ rồi quét bằng PaddleOCR local'}</span>
-            </div>
+          <div className="processing-footer__status processing-footer__status--idle">
+            <span className="job-state-dot job-state-dot--ready" />
+            <span>{isAudioWorkflow ? 'Sẵn sàng · Whisper Local' : 'Sẵn sàng · PaddleOCR Local'}</span>
           </div>
         )}
+
+        {modelDownloadPercent !== null || displayJob?.status === 'running' ? (
+          <div className="processing-footer__bar" role="progressbar" aria-valuenow={Math.round(modelDownloadPercent ?? displayJob?.progressPercent ?? 0)} aria-valuemin={0} aria-valuemax={100}>
+            <span style={{ width: `${Math.min(100, Math.max(2, modelDownloadPercent ?? displayJob?.progressPercent ?? 0))}%` }} />
+          </div>
+        ) : null}
 
         <div className="processing-footer__actions">
           {canStart ? (
@@ -1046,54 +943,44 @@ export function SettingsPanel({
               className="prepare-audio-button"
               disabled={isAudioWorkflow ? !canPrepareAudio || jobBusy : !canRunOcr || jobBusy}
               onClick={isAudioWorkflow ? onTranscribe : onOcr}
-              title={isAudioWorkflow ? 'Tạo phụ đề từ âm thanh bằng Whisper local' : 'Chọn vùng, xem thử và bắt đầu quét OCR'}
+              title={isAudioWorkflow ? 'Tạo phụ đề từ âm thanh (Whisper)' : 'Chọn vùng và quét OCR'}
             >
-              {jobBusy ? <LoaderCircle className="spin" size={15} /> : isAudioWorkflow ? <AudioWaveform size={15} /> : <ScanLine size={15} />}
-              {isAudioWorkflow ? 'Tạo phụ đề từ âm thanh' : 'Thiết lập OCR'}
+              {jobBusy ? <LoaderCircle className="spin" size={14} /> : isAudioWorkflow ? <AudioWaveform size={14} /> : <ScanLine size={14} />}
+              <span>{isAudioWorkflow ? 'Tạo phụ đề' : 'Quét OCR'}</span>
             </button>
           ) : null}
-          {!audioJob || terminalStates.includes(audioJob.status) ? (
+          {isAudioWorkflow && canStart && (!audioJob || terminalStates.includes(audioJob.status)) ? (
             <button
               type="button"
+              className="processing-footer__secondary-icon"
               title="Chỉ chuẩn hóa audio WAV 16 kHz"
               aria-label="Chuẩn hóa audio nguồn"
               disabled={!canPrepareAudio || jobBusy}
               onClick={onPrepareAudio}
             >
-              {audioJob?.status === 'completed' ? <CheckCircle2 size={15} /> : <Play size={15} />}
+              {audioJob?.status === 'completed' ? <CheckCircle2 size={15} /> : <AudioWaveform size={15} />}
             </button>
           ) : null}
           {displayJob?.status === 'running' ? (
             <>
-              <button type="button" title="Tạm dừng" aria-label="Tạm dừng công việc" disabled={jobBusy} onClick={() => onPauseJob(displayJob.jobId)}><Pause size={15} /></button>
-              <button type="button" title="Hủy" aria-label="Hủy công việc" disabled={jobBusy} onClick={() => onCancelJob(displayJob.jobId)}><Square size={14} /></button>
+              <button type="button" className="processing-footer__ctrl-btn" title="Tạm dừng" aria-label="Tạm dừng công việc" disabled={jobBusy} onClick={() => onPauseJob(displayJob.jobId)}><Pause size={14} /> Tạm dừng</button>
+              <button type="button" className="processing-footer__ctrl-btn is-danger" title="Hủy" aria-label="Hủy công việc" disabled={jobBusy} onClick={() => onCancelJob(displayJob.jobId)}><Square size={13} /> Hủy</button>
             </>
           ) : null}
           {displayJob && ['paused', 'interrupted'].includes(displayJob.status) ? (
             <>
-              <button type="button" className="prepare-audio-button" disabled={jobBusy} onClick={() => onResumeJob(displayJob.jobId)}><Play size={15} /> Tiếp tục</button>
-              <button type="button" title="Hủy" aria-label="Hủy công việc" disabled={jobBusy} onClick={() => onCancelJob(displayJob.jobId)}><Square size={14} /></button>
+              <button type="button" className="prepare-audio-button" disabled={jobBusy} onClick={() => onResumeJob(displayJob.jobId)}><Play size={14} /> Tiếp tục</button>
+              <button type="button" className="processing-footer__ctrl-btn is-danger" title="Hủy" aria-label="Hủy công việc" disabled={jobBusy} onClick={() => onCancelJob(displayJob.jobId)}><Square size={13} /></button>
             </>
           ) : null}
           {displayJob?.status === 'failed' && !['VOICE_TIMING_REVIEW_REQUIRED', 'VOICE_DURATION_INVALID'].includes(displayJob.errorCode ?? '') ? (
-            <button type="button" className="prepare-audio-button" disabled={jobBusy} onClick={() => onRetryJob(displayJob.jobId)}><RotateCcw size={15} /> Thử lại</button>
+            <button type="button" className="prepare-audio-button" disabled={jobBusy} onClick={() => onRetryJob(displayJob.jobId)}><RotateCcw size={14} /> Thử lại</button>
           ) : null}
           {displayJob?.status === 'failed' && ['VOICE_TIMING_REVIEW_REQUIRED', 'VOICE_DURATION_INVALID'].includes(displayJob.errorCode ?? '') ? (
             <span className="voice-review-required-action">Sửa các câu được đánh dấu rồi tạo giọng lại</span>
           ) : null}
         </div>
-      </footer> : (
-        <footer className="panel-footer dubbing-panel-footer">
-          <div className="processing-footer__status">
-            <span className="job-state-dot job-state-dot--completed" />
-            <div>
-              <strong>Thiết lập giọng đọc</strong>
-              <span>{subtitleSpeakers.length} speaker · bấm “Lưu phân vai” để áp dụng</span>
-            </div>
-          </div>
-          <span className="dubbing-panel-footer__hint">Mở Kho giọng để quản lý model và API key</span>
-        </footer>
-      )}
+      </footer> : null}
     </aside>
   )
 }

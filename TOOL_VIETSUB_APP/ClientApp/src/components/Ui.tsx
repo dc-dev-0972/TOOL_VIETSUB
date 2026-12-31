@@ -68,6 +68,7 @@ type OptionPickerFieldProps = {
   value: string
   options: OptionPickerOption[]
   disabled?: boolean
+  inline?: boolean
   placeholder?: string
   dialogTitle?: string
   dialogDescription?: string
@@ -83,6 +84,7 @@ export function OptionPickerField({
   value,
   options,
   disabled = false,
+  inline = false,
   placeholder = 'Chưa chọn',
   dialogTitle = `Chọn ${label.toLocaleLowerCase('vi')}`,
   dialogDescription = 'Chọn một giá trị để tiếp tục cấu hình.',
@@ -196,7 +198,7 @@ export function OptionPickerField({
   }
 
   return (
-    <div className="field-group">
+    <div className={`field-group${inline ? ' field-group--inline' : ''}`}>
       <span className="field-label">{label}</span>
       <span className="option-picker-shell">
         <button
@@ -352,6 +354,8 @@ type SectionCardProps = {
   onToggle: () => void
   children: ReactNode
   badge?: string
+  summary?: ReactNode
+  headerControl?: ReactNode
 }
 
 export function SectionCard({
@@ -361,22 +365,28 @@ export function SectionCard({
   onToggle,
   children,
   badge,
+  summary,
+  headerControl,
 }: SectionCardProps) {
   return (
     <section className={`section-card ${collapsed ? 'is-collapsed' : ''}`}>
-      <button
-        type="button"
-        className="section-card__header"
-        onClick={onToggle}
-        aria-expanded={!collapsed}
-      >
-        <span className="section-card__title">
-          {icon}
-          <span>{title}</span>
-          {badge ? <span className="mini-badge">{badge}</span> : null}
-        </span>
-        <ChevronDown size={16} className="section-card__chevron" aria-hidden="true" />
-      </button>
+      <div className="section-card__header-row">
+        <button
+          type="button"
+          className="section-card__header"
+          onClick={onToggle}
+          aria-expanded={!collapsed}
+        >
+          <span className="section-card__title">
+            {icon}
+            <span>{title}</span>
+            {badge ? <span className="mini-badge">{badge}</span> : null}
+          </span>
+          {summary ? <span className="section-card__summary">{summary}</span> : null}
+          {!headerControl ? <ChevronDown size={15} className="section-card__chevron" aria-hidden="true" /> : null}
+        </button>
+        {headerControl ? <div className="section-card__aside">{headerControl}</div> : null}
+      </div>
       {!collapsed ? <div className="section-card__body">{children}</div> : null}
     </section>
   )

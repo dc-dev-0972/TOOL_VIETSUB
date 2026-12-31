@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { Download, FileCheck2, FolderOpen, HardDrive, ShieldCheck, TriangleAlert, X } from 'lucide-react'
+import { Download, FolderOpen, TriangleAlert, X } from 'lucide-react'
 import { formatBytes } from '../lib/format'
 import type { FfmpegInstallProgress, FfmpegRuntimeStatus } from '../types'
 
@@ -15,12 +15,38 @@ type FfmpegSetupDialogProps = {
   onCancel: () => void
 }
 
+function getProgressStatusLabel(phase: FfmpegInstallProgress['phase']): string {
+  switch (phase) {
+    case 'DOWNLOAD':
+      return 'Đang tải...'
+    case 'VERIFY':
+      return 'Đang kiểm tra...'
+    case 'EXTRACT':
+      return 'Đang giải nén...'
+    case 'INSTALL':
+      return 'Đang cài đặt...'
+    case 'READY':
+      return 'Hoàn tất'
+  }
+}
+
+function formatDownloadRatio(bytesProcessed: number, totalBytes: number): string {
+  const safeTotal = Math.max(0, totalBytes)
+  const safeProcessed = safeTotal > 0
+    ? Math.min(Math.max(0, bytesProcessed), safeTotal)
+    : Math.max(0, bytesProcessed)
+  const processedMb = safeProcessed / 1024 / 1024
+  const totalMb = safeTotal / 1024 / 1024
+  const processedLabel = processedMb <= 0 ? '0' : processedMb.toFixed(processedMb >= 100 ? 0 : 1)
+  const totalLabel = totalMb <= 0 ? '0' : totalMb.toFixed(totalMb >= 100 ? 0 : 1)
+  return `${processedLabel} / ${totalLabel} MB`
+}
+
 export function FfmpegSetupDialog({
   open,
   status,
   progress,
   error,
-  pendingFileName,
   force,
   onInstall,
   onSelectFolder,
@@ -38,71 +64,86 @@ export function FfmpegSetupDialog({
   const busy = progress !== null && progress.phase !== 'READY'
   const title = force
     ? status.version && status.version !== status.targetVersion ? 'Cập nhật FFmpeg' : 'Cài lại FFmpeg'
-    : 'Cài bộ công cụ video'
+    : 'Cài đặt FFmpeg'
+  const clampedPercent = progress ? Math.min(100, Math.max(0, Math.round(progress.percent))) : 0
+  const sizeSummary = progress?.phase === 'DOWNLOAD' && progress.totalBytes > 0
+    ? formatDownloadRatio(progress.bytesProcessed, progress.totalBytes)
+    : formatBytes(status.downloadBytes)
 
   return (
     <div className="ffmpeg-dialog-backdrop" role="presentation">
       <section className="ffmpeg-dialog" role="dialog" aria-modal="true" aria-labelledby="ffmpeg-dialog-title">
         <header>
-          <div className="ffmpeg-dialog__mark"><Download size={22} /></div>
-          <div>
-            <span><ShieldCheck size={13} /> Tải trực tiếp · kiểm tra SHA-256</span>
-            <h2 id="ffmpeg-dialog-title">{title}</h2>
+          <div className="ffmpeg-dialog__mark" aria-hidden="true">
+            <Download size={17} strokeWidth={2} />
           </div>
-          <button type="button" aria-label="Đóng" onClick={onCancel}><X size={18} /></button>
+          <h2 id="ffmpeg-dialog-title">{title}</h2>
+          <button type="button" className="ffmpeg-dialog__close" aria-label="Đóng" onClick={onCancel}>
+            <X size={16} />
+          </button>
         </header>
 
         <div className="ffmpeg-dialog__body">
-          {pendingFileName ? (
-            <p className="ffmpeg-dialog__pending">
-              App cần FFmpeg để đọc <strong>{pendingFileName}</strong>. Sau khi cài xong, thao tác nhập video sẽ tự tiếp tục.
-            </p>
-          ) : (
-            <p className="ffmpeg-dialog__pending">FFmpeg và FFprobe cung cấp khả năng đọc, xử lý và xuất video trên máy.</p>
-          )}
-
-          <div className="ffmpeg-package-card">
-            <span><HardDrive size={18} /></span>
-            <div>
-              <strong>FFmpeg Essentials {status.targetVersion}</strong>
-              <small>{formatBytes(status.downloadBytes)} · Windows x64 · {status.license}</small>
+          <div className="ffmpeg-status-card" aria-live={progress ? 'polite' : undefined}>
+            <div className="ffmpeg-status-card__top">
+              <strong>FFmpeg {status.targetVersion}</strong>
+              {progress ? (
+                <span className="ffmpeg-status-card__percent">{clampedPercent}%</span>
+              ) : (
+                <span className="ffmpeg-status-card__size">{formatBytes(status.downloadBytes)}</span>
+              )}
             </div>
-            <FileCheck2 size={18} />
+
+            {progress ? (
+              <>
+                <div
+                  className="ffmpeg-progress__track"
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={clampedPercent}
+                >
+                  <span style={{ width: `${clampedPercent}%` }} />
+                </div>
+
+                <div className="ffmpeg-status-card__meta">
+                  <span>{getProgressStatusLabel(progress.phase)}</span>
+                  <span className="ffmpeg-status-card__ratio">{sizeSummary}</span>
+                </div>
+              </>
+            ) : null}
           </div>
 
-          {progress ? (
-            <div className="ffmpeg-progress" aria-live="polite">
-              <div><strong>{progress.message}</strong><span>{Math.round(progress.percent)}%</span></div>
-              <div className="ffmpeg-progress__track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress.percent)}>
-                <span style={{ width: `${progress.percent}%` }} />
-              </div>
-              <small>
-                {progress.phase === 'DOWNLOAD'
-                  ? `${formatBytes(progress.bytesProcessed)} / ${formatBytes(progress.totalBytes)}`
-                  : 'Đang hoàn tất hoàn toàn trên máy của bạn'}
-              </small>
+          {error ? (
+            <div className="ffmpeg-dialog__error" role="alert">
+              <TriangleAlert size={15} />
+              <span>{error}</span>
             </div>
           ) : null}
-
-          {error ? <div className="ffmpeg-dialog__error"><TriangleAlert size={16} /><span>{error}</span></div> : null}
-
-          <div className="ffmpeg-security-note">
-            <ShieldCheck size={16} />
-            <span>Server TOOL VIETSUB không truyền file này. Gói tải về phải khớp checksum đã ghim mới được chạy.</span>
-          </div>
         </div>
 
         <footer>
-          <button type="button" className="secondary" onClick={onSelectFolder} disabled={busy}>
-            <FolderOpen size={15} /> Chọn bản đã có
+          <button
+            type="button"
+            className="ffmpeg-dialog__folder-btn"
+            onClick={onSelectFolder}
+            disabled={busy}
+          >
+            <FolderOpen size={14} />
+            <span>Chọn bản đã có</span>
           </button>
-          <span />
-          <button type="button" className="secondary" onClick={onCancel}>{busy ? 'Hủy tải' : 'Để sau'}</button>
-          {!busy ? (
-            <button ref={installRef} type="button" className="primary" onClick={onInstall}>
-              <Download size={15} /> {error ? 'Thử tải lại' : force ? 'Tiếp tục' : 'Tải và cài đặt'}
+
+          <div className="ffmpeg-dialog__actions">
+            <button type="button" className="secondary" onClick={onCancel}>
+              {busy ? 'Hủy tải' : 'Hủy'}
             </button>
-          ) : null}
+            {!busy ? (
+              <button ref={installRef} type="button" className="primary" onClick={onInstall}>
+                <Download size={14} />
+                <span>{error ? 'Thử lại' : force ? 'Tiếp tục' : 'Tải xuống'}</span>
+              </button>
+            ) : null}
+          </div>
         </footer>
       </section>
     </div>

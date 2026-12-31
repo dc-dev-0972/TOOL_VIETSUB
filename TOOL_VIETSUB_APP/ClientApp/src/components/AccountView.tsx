@@ -15,7 +15,6 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
-  UserRound,
 } from 'lucide-react'
 import type {
   AccountInfo,
@@ -118,9 +117,7 @@ export function AccountView({
     <main className="account-page" id="editor-workspace">
       <header className="account-heading">
         <div>
-          <span className="account-eyebrow"><UserRound size={14} /> Tài khoản &amp; gói sử dụng</span>
-          <h1>Không gian tài khoản</h1>
-          <p>Theo dõi quyền, hạn mức và hoạt động đồng bộ với Server.</p>
+          <h1>Tài khoản</h1>
         </div>
         <div className="account-heading__actions">
           <button type="button" className="account-secondary-button" onClick={onRefresh}>

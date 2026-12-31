@@ -47,6 +47,15 @@ type HomeWorkspaceProps = {
   onDropVideo: (file: File) => void
 }
 
+const compactStageLabels: Record<ReturnType<typeof resolveProjectStage>, string> = {
+  exported: 'Đã xuất',
+  voiced: 'Lồng tiếng',
+  translated: 'Đã dịch',
+  editing: 'Đang sửa',
+  recovery: 'Phục hồi',
+  draft: 'Nháp',
+}
+
 export function HomeWorkspace({
   totalProjectCount,
   projects,
@@ -163,7 +172,7 @@ export function HomeWorkspace({
             setOpenMenuProjectId((current) => current === project.projectId ? null : project.projectId)
           }}
         >
-          <MoreHorizontal size={15} />
+          <MoreHorizontal size={16} />
         </button>
 
         {menuOpen ? (
@@ -182,7 +191,7 @@ export function HomeWorkspace({
               }}
             >
               <Play size={14} />
-              <span>Mở chỉnh sửa</span>
+              <span>Mở biên tập</span>
             </button>
             <button
               type="button"
@@ -193,7 +202,7 @@ export function HomeWorkspace({
               }}
             >
               <PencilLine size={14} />
-              <span>Đổi tên dự án</span>
+              <span>Đổi tên</span>
             </button>
             {project.latestExportPath ? (
               <button
@@ -205,7 +214,7 @@ export function HomeWorkspace({
                 }}
               >
                 <ExternalLink size={14} />
-                <span>Mở vị trí video đã xuất</span>
+                <span>Mở video đã xuất</span>
               </button>
             ) : null}
             <button
@@ -217,7 +226,7 @@ export function HomeWorkspace({
               }}
             >
               <FolderOpen size={14} />
-              <span>Mở thư mục dự án</span>
+              <span>Mở thư mục</span>
             </button>
             <div className="home-card-menu__divider" role="separator" />
             <button
@@ -258,11 +267,9 @@ export function HomeWorkspace({
       <div className="home-workspace__inner">
         {totalProjectCount === 0 ? (
           <section className="home-empty" aria-label="Chưa có video nào">
-            <span className="home-empty__icon"><Film size={28} /></span>
-            <h2>Chưa có video nào được chỉnh sửa</h2>
-            <p>
-              Tạo dự án mới hoặc chọn ngay một video trên máy để bắt đầu tạo phụ đề, dịch và lồng tiếng Việt.
-            </p>
+            <span className="home-empty__icon"><Film size={24} /></span>
+            <h2>Chưa có dự án nào</h2>
+            <p>Kéo thả video vào đây hoặc chọn tệp MP4 · MKV · MOV · WEBM để bắt đầu.</p>
             <div className="home-empty__actions">
               <button
                 type="button"
@@ -270,8 +277,8 @@ export function HomeWorkspace({
                 disabled={busy}
                 onClick={onCreateProjectWithVideo}
               >
-                <UploadCloud size={17} />
-                Chọn video để bắt đầu
+                <UploadCloud size={15} />
+                Chọn video
               </button>
               <button
                 type="button"
@@ -279,27 +286,25 @@ export function HomeWorkspace({
                 disabled={busy}
                 onClick={onCreateProject}
               >
-                <Plus size={16} />
-                Tạo dự án trống
+                <Plus size={15} />
+                Dự án trống
               </button>
             </div>
-            <small>Hỗ trợ MP4 · MKV · MOV · WEBM · Có thể kéo thả trực tiếp vào đây</small>
           </section>
         ) : projects.length === 0 ? (
           <section className="home-empty home-empty--filtered" role="status">
-            <span className="home-empty__icon"><Search size={24} /></span>
-            <h2>Không tìm thấy dự án phù hợp</h2>
-            <p>Thử đổi từ khóa tìm kiếm hoặc đặt lại bộ lọc trên thanh tiêu đề.</p>
+            <span className="home-empty__icon"><Search size={22} /></span>
+            <h2>Không có kết quả phù hợp</h2>
             <button
               type="button"
               className="home-empty__secondary"
               onClick={onResetFilters}
             >
-              Xóa bộ lọc
+              Đặt lại bộ lọc
             </button>
           </section>
         ) : viewMode === 'grid' ? (
-          <section className="home-grid" aria-label="Danh sách video đã chỉnh sửa">
+          <section className="home-grid" aria-label="Danh sách dự án">
             {projects.map((project) => {
               const stage = resolveProjectStage(project)
               const resolution = formatResolutionBadge(project.videoWidth, project.videoHeight)
@@ -315,6 +320,7 @@ export function HomeWorkspace({
                   tabIndex={0}
                   role="button"
                   aria-label={`Mở dự án ${project.name}`}
+                  title={project.sourceFileName ? `${project.name} · ${project.sourceFileName}` : project.name}
                   onClick={() => {
                     if (!busy) onOpenProject(project.projectId)
                   }}
@@ -344,40 +350,39 @@ export function HomeWorkspace({
                       </>
                     ) : (
                       <div className="home-card__thumb-placeholder" aria-hidden="true">
-                        <Film size={22} />
-                        <span>{project.sourceFileName ? 'Đang tạo ảnh...' : 'Chưa nhập video'}</span>
+                        <Film size={20} />
                       </div>
                     )}
 
-                    <div className="home-card__thumb-badges">
-                      {resolution ? (
+                    {resolution ? (
+                      <div className="home-card__thumb-badges">
                         <span className="home-card__resolution">{resolution.label}</span>
-                      ) : null}
-                      {isCurrent ? (
-                        <span className="home-card__current-tag">Đang mở</span>
-                      ) : null}
-                    </div>
+                      </div>
+                    ) : null}
 
                     {durationLabel ? (
                       <span className="home-card__duration">{durationLabel}</span>
                     ) : null}
 
                     <span className="home-card__play-cue" aria-hidden="true">
-                      {busy && isCurrent ? <LoaderCircle size={17} className="spin" /> : <Play size={16} fill="currentColor" />}
+                      {busy && isCurrent ? <LoaderCircle size={16} className="spin" /> : <Play size={15} fill="currentColor" />}
                     </span>
                   </div>
 
                   <div className="home-card__body">
-                    <h2 title={project.name}>{project.name}</h2>
-                    <p title={project.sourceFileName ?? undefined}>
-                      <span>{project.sourceFileName ?? 'Chưa nhập video'}</span>
-                      {relativeTime ? <> · <time dateTime={project.updatedAtUtc}>{relativeTime}</time></> : null}
-                    </p>
-                    <div className="home-card__footer">
-                      <span className={`home-stage-pill home-stage-pill--${stage}`}>
-                        {getStageLabel(stage)}
-                      </span>
+                    <div className="home-card__title-row">
+                      <h2>{project.name}</h2>
                       {renderCardMenu(project)}
+                    </div>
+                    <div className="home-card__meta-row">
+                      <span className={`home-stage-dot home-stage-dot--${stage}`} aria-hidden="true" />
+                      <span className="home-card__stage-text">{compactStageLabels[stage]}</span>
+                      {relativeTime ? (
+                        <>
+                          <span className="home-card__sep" aria-hidden="true">·</span>
+                          <time dateTime={project.updatedAtUtc}>{relativeTime}</time>
+                        </>
+                      ) : null}
                     </div>
                   </div>
                 </article>
@@ -385,7 +390,7 @@ export function HomeWorkspace({
             })}
           </section>
         ) : (
-          <section className="home-list" aria-label="Danh sách video đã chỉnh sửa">
+          <section className="home-list" aria-label="Danh sách dự án">
             {projects.map((project) => {
               const stage = resolveProjectStage(project)
               const resolution = formatResolutionBadge(project.videoWidth, project.videoHeight)
@@ -418,7 +423,7 @@ export function HomeWorkspace({
                         }}
                       />
                     ) : (
-                      <Film size={16} aria-hidden="true" />
+                      <Film size={15} aria-hidden="true" />
                     )}
                   </div>
                   <div className="home-list-row__copy">
@@ -426,7 +431,7 @@ export function HomeWorkspace({
                       <strong title={project.name}>{project.name}</strong>
                       {isCurrent ? <span className="home-card__current-tag">Đang mở</span> : null}
                     </div>
-                    <small>{project.sourceFileName ?? 'Chưa nhập video'}</small>
+                    <small>{project.sourceFileName ?? 'Chưa có video'}</small>
                   </div>
                   <span className="home-list-row__meta">
                     {resolution ? <em>{resolution.label}</em> : null}
@@ -435,8 +440,9 @@ export function HomeWorkspace({
                   <time className="home-list-row__time" dateTime={project.updatedAtUtc}>
                     {relativeTime}
                   </time>
-                  <span className={`home-stage-pill home-stage-pill--${stage}`}>
-                    {getStageLabel(stage)}
+                  <span className="home-list-row__stage">
+                    <span className={`home-stage-dot home-stage-dot--${stage}`} aria-hidden="true" />
+                    <span>{getStageLabel(stage)}</span>
                   </span>
                   {renderCardMenu(project)}
                 </article>
@@ -448,7 +454,7 @@ export function HomeWorkspace({
 
       {draggingFile ? (
         <div className="drop-overlay" aria-hidden="true">
-          <UploadCloud size={36} />
+          <UploadCloud size={32} />
           <strong>Thả video để tạo dự án mới</strong>
         </div>
       ) : null}
@@ -468,21 +474,17 @@ export function HomeWorkspace({
             aria-labelledby="home-rename-dialog-title"
           >
             <header>
-              <div>
-                <span>CẬP NHẬT DỰ ÁN</span>
-                <h2 id="home-rename-dialog-title">Đổi tên dự án</h2>
-              </div>
+              <h2 id="home-rename-dialog-title">Đổi tên dự án</h2>
               <button
                 type="button"
                 aria-label="Đóng"
                 disabled={busy}
                 onClick={() => setRenamingProject(null)}
               >
-                <X size={17} />
+                <X size={16} />
               </button>
             </header>
             <form onSubmit={submitRename}>
-              <label htmlFor="home-rename-input">Tên dự án mới</label>
               <input
                 ref={renameInputRef}
                 id="home-rename-input"
@@ -490,6 +492,7 @@ export function HomeWorkspace({
                 value={renameDraft}
                 maxLength={120}
                 disabled={busy}
+                aria-label="Tên dự án mới"
                 onChange={(event) => setRenameDraft(event.target.value)}
                 required
               />
@@ -502,7 +505,7 @@ export function HomeWorkspace({
                   className="is-primary"
                   disabled={busy || !renameDraft.trim() || renameDraft.trim() === renamingProject.name}
                 >
-                  Lưu tên
+                  Lưu
                 </button>
               </footer>
             </form>
@@ -525,24 +528,21 @@ export function HomeWorkspace({
             aria-labelledby="home-delete-dialog-title"
           >
             <header>
-              <div>
-                <span>XÁC NHẬN XÓA</span>
-                <h2 id="home-delete-dialog-title">Xóa dự án khỏi máy?</h2>
-              </div>
+              <h2 id="home-delete-dialog-title">Xóa dự án?</h2>
               <button
                 type="button"
                 aria-label="Đóng"
                 disabled={busy}
                 onClick={() => setDeletingProject(null)}
               >
-                <X size={17} />
+                <X size={16} />
               </button>
             </header>
             <div className="home-action-dialog__body">
               <div className="home-action-dialog__warning">
-                <AlertTriangle size={18} />
+                <AlertTriangle size={16} />
                 <p>
-                  Dự án <strong>{deletingProject.name}</strong> cùng toàn bộ phụ đề, audio tạm và dữ liệu trong workspace sẽ bị xóa. Video gốc bên ngoài thư mục dự án không bị ảnh hưởng.
+                  Xóa <strong>{deletingProject.name}</strong> khỏi workspace. Video gốc bên ngoài không bị ảnh hưởng.
                 </p>
               </div>
               <footer>
@@ -550,8 +550,8 @@ export function HomeWorkspace({
                   Hủy
                 </button>
                 <button type="button" className="is-danger" disabled={busy} onClick={confirmDelete}>
-                  <Trash2 size={15} />
-                  Xóa dự án
+                  <Trash2 size={14} />
+                  Xóa
                 </button>
               </footer>
             </div>

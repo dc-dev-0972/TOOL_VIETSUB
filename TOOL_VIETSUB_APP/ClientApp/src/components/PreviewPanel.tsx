@@ -9,25 +9,20 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react'
 import {
-  Crop,
-  Ellipsis,
-  Expand,
-  Eye,
-  EyeOff,
+  Captions,
+  Check,
+  ChevronDown,
   FlipHorizontal2,
   FlipVertical2,
-  Focus,
-  Hand,
-  Image,
-  Maximize,
-  MousePointer2,
-  Palette,
+  Maximize2,
+  Minimize2,
   Pause,
   Play,
   Plus,
   ScanLine,
+  SkipBack,
+  SkipForward,
   Trash2,
-  Type,
   UploadCloud,
   ZoomIn,
   ZoomOut,
@@ -81,7 +76,12 @@ type PreviewPanelProps = {
   subtitleRemoval: SubtitleRemovalSettings
   subtitleStyle: SubtitleStyleSettings
   videoTransform: VideoTransformSettings
+  canPreviousCue?: boolean
+  canNextCue?: boolean
   onTogglePlay: () => void
+  onSeek?: (seconds: number) => void
+  onPreviousCue?: () => void
+  onNextCue?: () => void
   onTimeUpdate: (seconds: number) => void
   onPlaybackStateChange: (state: 'playing' | 'paused' | 'waiting') => void
   onPlaybackEnded: () => void
@@ -159,6 +159,31 @@ function hexToRgba(hex: string, alpha: number) {
   return `rgba(${red}, ${green}, ${blue}, ${Math.min(1, Math.max(0, alpha))})`
 }
 
+function formatPreviewResolution(width: number, height: number) {
+  if (!width || !height) return null
+  const ratio = width / height
+  const ratioLabel = Math.abs(ratio - 16 / 9) < 0.08
+    ? '16:9'
+    : Math.abs(ratio - 9 / 16) < 0.08
+      ? '9:16'
+      : Math.abs(ratio - 1) < 0.05
+        ? '1:1'
+        : Math.abs(ratio - 4 / 3) < 0.08
+          ? '4:3'
+          : `${Math.round(width)}×${Math.round(height)}`
+  const shortEdge = Math.min(width, height)
+  const qualityLabel = shortEdge >= 2100
+    ? '4K'
+    : shortEdge >= 1400
+      ? '2K'
+      : shortEdge >= 1000
+        ? '1080p'
+        : shortEdge >= 700
+          ? '720p'
+          : `${Math.round(shortEdge)}p`
+  return `${ratioLabel} · ${qualityLabel}`
+}
+
 export function PreviewPanel({
   video,
   busy,
@@ -184,7 +209,12 @@ export function PreviewPanel({
   subtitleRemoval,
   subtitleStyle,
   videoTransform,
+  canPreviousCue = false,
+  canNextCue = false,
   onTogglePlay,
+  onSeek,
+  onPreviousCue,
+  onNextCue,
   onTimeUpdate,
   onPlaybackStateChange,
   onPlaybackEnded,
@@ -203,8 +233,8 @@ export function PreviewPanel({
   const [viewMode, setViewMode] = useState<PreviewViewMode>('fit')
   const [dragging, setDragging] = useState(false)
   const [playControlVisible, setPlayControlVisible] = useState(true)
-  const [compactToolsOpen, setCompactToolsOpen] = useState(false)
   const [sizeEditorOpen, setSizeEditorOpen] = useState(false)
+  const [isFullscreen, setIsFullscreen] = useState(false)
   const [customPreviewSize, setCustomPreviewSize] = useState<PreviewSize | null>(null)
   const [stageSize, setStageSize] = useState<PreviewSize>({ width: 0, height: 0 })
   const [mediaSize, setMediaSize] = useState<PreviewSize | null>(null)
@@ -218,13 +248,13 @@ export function PreviewPanel({
   const [draftSubtitleStyle, setDraftSubtitleStyle] = useState(subtitleStyle)
   const isRemovalEditing = subtitleRemoval.enabled && tool === 'scan'
   const dragDepth = useRef(0)
+  const panelRef = useRef<HTMLElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
   const playerRef = useRef<HTMLVideoElement>(null)
   const voicePlayerRef = useRef<HTMLAudioElement>(null)
   const backgroundMusicPlayerRef = useRef<HTMLAudioElement>(null)
   const playerShellRef = useRef<HTMLDivElement>(null)
   const playControlTimerRef = useRef<number | null>(null)
-  const compactToolsRef = useRef<HTMLDivElement>(null)
   const sizeEditorRef = useRef<HTMLDivElement>(null)
   const draftRemovalRef = useRef(subtitleRemoval)
   const removalHoverExitTimerRef = useRef<number | null>(null)
@@ -280,27 +310,13 @@ export function PreviewPanel({
   }, [subtitleStyle])
 
   useEffect(() => {
-    if (!compactToolsOpen) return
-
-    const ownerDocument = compactToolsRef.current?.ownerDocument ?? document
-    const OwnerNode = ownerDocument.defaultView?.Node ?? Node
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target
-      if (target instanceof OwnerNode && !compactToolsRef.current?.contains(target)) {
-        setCompactToolsOpen(false)
-      }
+    const ownerDocument = panelRef.current?.ownerDocument ?? document
+    const onFullscreenChange = () => {
+      setIsFullscreen(Boolean(ownerDocument.fullscreenElement))
     }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setCompactToolsOpen(false)
-    }
-
-    ownerDocument.addEventListener('pointerdown', handlePointerDown)
-    ownerDocument.addEventListener('keydown', handleKeyDown)
-    return () => {
-      ownerDocument.removeEventListener('pointerdown', handlePointerDown)
-      ownerDocument.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [compactToolsOpen])
+    ownerDocument.addEventListener('fullscreenchange', onFullscreenChange)
+    return () => ownerDocument.removeEventListener('fullscreenchange', onFullscreenChange)
+  }, [])
 
   useEffect(() => {
     if (!sizeEditorOpen) return
@@ -327,7 +343,6 @@ export function PreviewPanel({
 
   useEffect(() => {
     if (!video || busy) {
-      setCompactToolsOpen(false)
       setSizeEditorOpen(false)
     }
   }, [busy, video])
@@ -926,8 +941,58 @@ export function PreviewPanel({
       : 'none',
   } as CSSProperties
 
+  const resolutionLabel = video
+    ? formatPreviewResolution(mediaSize?.width ?? video.width ?? 0, mediaSize?.height ?? video.height ?? 0)
+    : null
+  const previewDurationSeconds = Math.max(video?.durationSeconds ?? 0, 0)
+  const previewProgressPercent = previewDurationSeconds > 0
+    ? Math.min(100, Math.max(0, (currentTime / previewDurationSeconds) * 100))
+    : 0
+  const zoomSummaryLabel = viewMode === 'custom'
+    ? `${Math.round(renderedSize.width)}×${Math.round(renderedSize.height)}`
+    : zoom !== 100
+      ? `${zoom}%`
+      : viewModeLabel
+
+  const toggleMaskEditing = () => {
+    if (busy || !video) return
+    if (isRemovalEditing) {
+      setTool('pointer')
+      return
+    }
+    if (!subtitleRemoval.enabled) {
+      const regions = getSubtitleRemovalRegions(draftRemovalRef.current)
+      const next = withSubtitleRemovalRegions(
+        { ...draftRemovalRef.current, enabled: true },
+        regions.length > 0 ? regions : [createSubtitleRemovalRegion(0)],
+      )
+      draftRemovalRef.current = next
+      setDraftRemoval(next)
+      onSubtitleRemovalChange(next)
+    }
+    setTool('scan')
+  }
+
+  const toggleFullscreen = () => {
+    const ownerDocument = panelRef.current?.ownerDocument ?? document
+    if (ownerDocument.fullscreenElement) {
+      void ownerDocument.exitFullscreen?.().catch(() => {})
+      return
+    }
+    void panelRef.current?.requestFullscreen?.().catch(() => {})
+  }
+
+  const handleScrubPointer = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!video || previewDurationSeconds <= 0 || !onSeek) return
+    const rect = event.currentTarget.getBoundingClientRect()
+    if (rect.width <= 0) return
+    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
+    onSeek(ratio * previewDurationSeconds)
+  }
+
   return (
     <section
+      ref={panelRef}
       className={`panel preview-panel ${dragging ? 'is-dragging' : ''}`}
       aria-label="Xem trước video"
       onDragEnter={(event) => {
@@ -943,20 +1008,12 @@ export function PreviewPanel({
       onDragOver={(event) => event.preventDefault()}
       onDrop={handleDrop}
     >
-      <div className="preview-toolbar">
-        <div className="preview-toolbar__left">
-          <div className="preview-toolbar__expanded-tools">
-          <IconButton
-            label="Cắt khung hình"
-            size="small"
-            className="preview-primary-tool preview-primary-tool--crop"
-          >
-            <Crop size={16} />
-          </IconButton>
+      <div className="preview-toolbar preview-toolbar--studio">
+        <div className="preview-toolbar__group">
           <IconButton
             label="Lật ngang"
             size="small"
-            className="video-flip-button preview-primary-tool preview-primary-tool--flip-horizontal"
+            className="video-flip-button"
             active={videoTransform.flipHorizontal}
             aria-pressed={videoTransform.flipHorizontal}
             disabled={!video || busy}
@@ -965,12 +1022,12 @@ export function PreviewPanel({
               flipHorizontal: !videoTransform.flipHorizontal,
             })}
           >
-            <FlipHorizontal2 size={16} />
+            <FlipHorizontal2 size={15} />
           </IconButton>
           <IconButton
             label="Lật dọc"
             size="small"
-            className="video-flip-button preview-primary-tool preview-primary-tool--flip-vertical"
+            className="video-flip-button"
             active={videoTransform.flipVertical}
             aria-pressed={videoTransform.flipVertical}
             disabled={!video || busy}
@@ -979,194 +1036,111 @@ export function PreviewPanel({
               flipVertical: !videoTransform.flipVertical,
             })}
           >
-            <FlipVertical2 size={16} />
+            <FlipVertical2 size={15} />
           </IconButton>
-          <span
-            className={`source-pill preview-primary-tool preview-primary-tool--source-status ${subtitleText.trim() && !subtitleRemoval.enabled ? 'source-pill--warning' : ''}`}
-            title={subtitleText.trim() && !subtitleRemoval.enabled
-              ? 'Phụ đề gốc vẫn còn hiển thị. Bật Xóa phụ đề gốc để tránh chữ chồng lên nhau.'
-              : undefined}
-          >
-            <span className="source-pill__text">
-              {subtitleRemoval.enabled
-                ? `Xóa sub · ${subtitleRemoval.mode === 'blur' ? 'Làm mờ' : 'Che mềm'}`
-                : subtitleText.trim() ? 'Sub gốc chưa xóa' : 'Original'}
-            </span>
-          </span>
+
+          <span className="preview-toolbar__divider" aria-hidden="true" />
+
           <IconButton
             label={vietnameseSubtitlesEnabled ? 'Ẩn phụ đề Việt' : 'Hiện phụ đề Việt'}
             size="small"
-            className="vietnamese-subtitle-visibility preview-primary-tool preview-primary-tool--subtitle-visibility"
+            className="vietnamese-subtitle-visibility"
             active={vietnameseSubtitlesEnabled}
             aria-pressed={vietnameseSubtitlesEnabled}
             onClick={() => onVietnameseSubtitlesEnabledChange(!vietnameseSubtitlesEnabled)}
           >
-            {vietnameseSubtitlesEnabled ? <Eye size={16} /> : <EyeOff size={16} />}
+            <Captions size={15} />
           </IconButton>
-          </div>
+          <IconButton
+            label={isRemovalEditing ? 'Hoàn tất sửa vùng che gốc' : 'Chỉnh vùng che phụ đề gốc'}
+            size="small"
+            active={isRemovalEditing}
+            aria-pressed={isRemovalEditing}
+            disabled={!video || busy}
+            onClick={toggleMaskEditing}
+          >
+            <ScanLine size={15} />
+          </IconButton>
 
-          <div ref={compactToolsRef} className="preview-toolbar__compact-tools">
-            <IconButton
-              label="Công cụ video"
-              size="small"
-              className="compact-tools-trigger"
-              active={compactToolsOpen}
-              aria-haspopup="menu"
-              aria-expanded={compactToolsOpen}
-              onClick={() => setCompactToolsOpen((current) => !current)}
-            >
-              <Ellipsis size={18} />
-            </IconButton>
-
-            {compactToolsOpen ? (
-              <div className="compact-tools-popover" role="menu" aria-label="Công cụ video">
-                <div
-                  className={`compact-tools-status compact-overflow-item compact-overflow-item--source-status ${subtitleText.trim() && !subtitleRemoval.enabled ? 'is-warning' : ''}`}
-                  role="status"
-                >
-                  <span>Trạng thái sub gốc</span>
-                  <strong>
-                    {subtitleRemoval.enabled
-                      ? `Đã xóa · ${subtitleRemoval.mode === 'blur' ? 'Làm mờ' : 'Che mềm'}`
-                      : subtitleText.trim() ? 'Chưa xóa' : 'Original'}
-                  </strong>
-                </div>
-                <button
-                  type="button"
-                  className="compact-tool-item compact-overflow-item compact-overflow-item--crop"
-                  role="menuitem"
-                  disabled={!video || busy}
-                >
-                  <Crop size={16} />
-                  <span>Cắt khung hình</span>
-                </button>
-                <button
-                  type="button"
-                  className={`compact-tool-item compact-overflow-item compact-overflow-item--flip-horizontal ${videoTransform.flipHorizontal ? 'is-active' : ''}`}
-                  role="menuitemcheckbox"
-                  aria-checked={videoTransform.flipHorizontal}
-                  disabled={!video || busy}
-                  onClick={() => {
-                    onVideoTransformChange({
-                      ...videoTransform,
-                      flipHorizontal: !videoTransform.flipHorizontal,
-                    })
-                    setCompactToolsOpen(false)
-                  }}
-                >
-                  <FlipHorizontal2 size={16} />
-                  <span>Lật ngang</span>
-                </button>
-                <button
-                  type="button"
-                  className={`compact-tool-item compact-overflow-item compact-overflow-item--flip-vertical ${videoTransform.flipVertical ? 'is-active' : ''}`}
-                  role="menuitemcheckbox"
-                  aria-checked={videoTransform.flipVertical}
-                  disabled={!video || busy}
-                  onClick={() => {
-                    onVideoTransformChange({
-                      ...videoTransform,
-                      flipVertical: !videoTransform.flipVertical,
-                    })
-                    setCompactToolsOpen(false)
-                  }}
-                >
-                  <FlipVertical2 size={16} />
-                  <span>Lật dọc</span>
-                </button>
-                <button
-                  type="button"
-                  className={`compact-tool-item compact-overflow-item compact-overflow-item--subtitle-visibility ${vietnameseSubtitlesEnabled ? 'is-active' : ''}`}
-                  role="menuitemcheckbox"
-                  aria-checked={vietnameseSubtitlesEnabled}
-                  disabled={!video || busy}
-                  onClick={() => {
-                    onVietnameseSubtitlesEnabledChange(!vietnameseSubtitlesEnabled)
-                    setCompactToolsOpen(false)
-                  }}
-                >
-                  {vietnameseSubtitlesEnabled ? <Eye size={16} /> : <EyeOff size={16} />}
-                  <span>{vietnameseSubtitlesEnabled ? 'Ẩn phụ đề Việt' : 'Hiện phụ đề Việt'}</span>
-                </button>
-              </div>
-            ) : null}
-          </div>
+          {isRemovalEditing ? (
+            <>
+              <IconButton
+                label={draftRemovalRegions.length >= maxSubtitleRemovalRegions
+                  ? `Đã đạt tối đa ${maxSubtitleRemovalRegions} vùng che`
+                  : 'Thêm vùng che'}
+                size="small"
+                disabled={busy || draftRemovalRegions.length >= maxSubtitleRemovalRegions}
+                onClick={addRemovalRegion}
+              >
+                <Plus size={15} />
+              </IconButton>
+              <button
+                type="button"
+                className="preview-toolbar__done-pill"
+                onClick={() => setTool('pointer')}
+              >
+                Xong
+              </button>
+            </>
+          ) : null}
         </div>
 
-        <div className="zoom-control" aria-label="Mức thu phóng">
-          <IconButton
-            label="Thu nhỏ"
-            size="small"
-            disabled={!video}
-            onClick={() => adjustPreviewZoom(-1)}
-          >
-            <ZoomOut size={16} />
-          </IconButton>
-          <output aria-live="polite">
-            {viewMode === 'custom'
-              ? `${Math.round(renderedSize.width)}×${Math.round(renderedSize.height)}`
-              : `${zoom}%`}
-          </output>
-          <IconButton
-            label="Phóng to"
-            size="small"
-            disabled={!video}
-            onClick={() => adjustPreviewZoom(1)}
-          >
-            <ZoomIn size={16} />
-          </IconButton>
-          <span className="zoom-control__divider" aria-hidden="true" />
-          <IconButton
-            label="Vừa khung"
-            size="small"
-            active={viewMode === 'fit'}
-            aria-pressed={viewMode === 'fit'}
-            onClick={() => selectViewMode('fit')}
-          >
-            <Focus size={16} />
-          </IconButton>
-          <IconButton
-            label="Lấp đầy khung"
-            size="small"
-            active={viewMode === 'fill'}
-            aria-pressed={viewMode === 'fill'}
-            onClick={() => selectViewMode('fill')}
-          >
-            <Expand size={15} />
-          </IconButton>
-          <IconButton
-            label="Kích thước thật 1:1"
-            size="small"
-            className="actual-size-button"
-            active={viewMode === 'actual'}
-            aria-pressed={viewMode === 'actual'}
-            onClick={() => selectViewMode('actual')}
-          >
-            <span aria-hidden="true">1:1</span>
-          </IconButton>
+        <div className="preview-toolbar__right">
           <div ref={sizeEditorRef} className="preview-size-control">
-            <IconButton
-              label="Chỉnh trực tiếp chiều rộng và chiều cao xem trước"
-              size="small"
-              className="preview-size-trigger"
-              active={viewMode === 'custom' || sizeEditorOpen}
+            <button
+              type="button"
+              className={`preview-zoom-pill${sizeEditorOpen ? ' is-open' : ''}`}
               aria-haspopup="dialog"
               aria-expanded={sizeEditorOpen}
               disabled={!video}
               onClick={() => setSizeEditorOpen((current) => !current)}
             >
-              <Maximize size={15} />
-            </IconButton>
+              <span>{zoomSummaryLabel}</span>
+              <ChevronDown size={13} aria-hidden="true" />
+            </button>
+
             {sizeEditorOpen && video ? (
               <div
-                className="preview-size-popover"
+                className="preview-size-popover preview-zoom-popover"
                 role="dialog"
-                aria-label="Kích thước xem trước"
+                aria-label="Tỉ lệ hiển thị xem trước"
               >
-                <div className="preview-size-popover__heading">
-                  <span>KÍCH THƯỚC XEM TRƯỚC</span>
-                  <strong>{sourceWidth}×{sourceHeight} nguồn</strong>
+                <div className="preview-zoom-popover__modes" role="menu">
+                  {([
+                    { id: 'fit', label: 'Vừa khung' },
+                    { id: 'fill', label: 'Lấp đầy khung' },
+                    { id: 'actual', label: 'Kích thước thật (1:1)' },
+                  ] as const).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={viewMode === item.id && zoom === 100}
+                      className={viewMode === item.id && zoom === 100 ? 'is-selected' : ''}
+                      onClick={() => {
+                        selectViewMode(item.id)
+                        setSizeEditorOpen(false)
+                      }}
+                    >
+                      <span>{item.label}</span>
+                      {viewMode === item.id && zoom === 100 ? <Check size={13} /> : null}
+                    </button>
+                  ))}
                 </div>
+
+                <div className="preview-zoom-popover__stepper">
+                  <span>Thu phóng</span>
+                  <div>
+                    <IconButton label="Thu nhỏ" size="small" onClick={() => adjustPreviewZoom(-1)}>
+                      <ZoomOut size={14} />
+                    </IconButton>
+                    <output aria-live="polite">{zoom}%</output>
+                    <IconButton label="Phóng to" size="small" onClick={() => adjustPreviewZoom(1)}>
+                      <ZoomIn size={14} />
+                    </IconButton>
+                  </div>
+                </div>
+
                 <div className="preview-size-fields">
                   <label>
                     <span>Rộng</span>
@@ -1204,7 +1178,7 @@ export function PreviewPanel({
                     </span>
                   </label>
                 </div>
-                <p>Hai chiều được khóa theo tỉ lệ video để phụ đề và vùng che luôn khớp.</p>
+
                 <button
                   type="button"
                   className="preview-size-reset"
@@ -1219,48 +1193,6 @@ export function PreviewPanel({
             ) : null}
           </div>
         </div>
-
-        <div className="editing-tools" role="toolbar" aria-label="Công cụ chỉnh sửa">
-          {[
-            { id: 'pointer', label: 'Chọn', Icon: MousePointer2 },
-            { id: 'hand', label: 'Di chuyển', Icon: Hand },
-            { id: 'text', label: 'Văn bản', Icon: Type },
-            { id: 'scan', label: 'Vùng xóa phụ đề gốc', Icon: ScanLine },
-            { id: 'image', label: 'Ảnh', Icon: Image },
-            { id: 'color', label: 'Màu sắc', Icon: Palette },
-          ].map(({ id, label, Icon }) => (
-            <IconButton
-              key={id}
-              label={id === 'scan' && isRemovalEditing ? 'Xem preview kết quả' : label}
-              size="small"
-              className={`editing-tool editing-tool--${id}`}
-              active={tool === id}
-              onClick={() => setTool((currentTool) => (
-                id === 'scan' && currentTool === 'scan' ? 'pointer' : id
-              ))}
-            >
-              <Icon size={16} />
-            </IconButton>
-          ))}
-          <IconButton
-            label={draftRemovalRegions.length >= maxSubtitleRemovalRegions
-              ? `Đã đạt tối đa ${maxSubtitleRemovalRegions} vùng che`
-              : 'Thêm vùng che'}
-            size="small"
-            className="editing-tool editing-tool--add-removal"
-            disabled={busy || draftRemovalRegions.length >= maxSubtitleRemovalRegions}
-            onClick={addRemovalRegion}
-          >
-            <Plus size={16} />
-          </IconButton>
-          <IconButton
-            label="Toàn màn hình"
-            size="small"
-            className="editing-tool editing-tool--fullscreen"
-          >
-            <Expand size={16} />
-          </IconButton>
-        </div>
       </div>
 
       <div
@@ -1268,38 +1200,6 @@ export function PreviewPanel({
         className={`preview-stage preview-stage--${viewMode} ${video?.playbackUrl ? 'has-player' : ''} ${isRemovalEditing ? 'is-removal-editing' : 'is-clean-preview'}`}
         aria-label={video ? `Khung xem trước: ${viewMode === 'fit' ? 'vừa khung' : viewMode === 'fill' ? 'lấp đầy' : viewMode === 'custom' ? 'kích thước tùy chỉnh' : 'kích thước thật'}` : undefined}
       >
-        {video?.playbackUrl ? (
-          <>
-            <div className={`preview-mode-indicator ${isRemovalEditing ? 'is-editing' : ''}`} role="status">
-              <span className="preview-mode-indicator__icon" aria-hidden="true">
-                {isRemovalEditing ? <ScanLine size={14} /> : <Eye size={14} />}
-              </span>
-              <span className="preview-mode-indicator__copy">
-                <strong>{isRemovalEditing ? 'Chỉnh sửa vùng xóa' : 'Preview kết quả'}</strong>
-                <small>{isRemovalEditing ? 'Overlay chỉ dùng để chỉnh sửa' : 'Hiển thị như bản xuất'}</small>
-              </span>
-              {subtitleRemoval.enabled ? (
-                <button
-                  type="button"
-                  className="preview-mode-indicator__toggle"
-                  onClick={() => setTool(isRemovalEditing ? 'pointer' : 'scan')}
-                  aria-label={isRemovalEditing ? 'Hoàn tất chỉnh sửa vùng xóa' : 'Chỉnh sửa vùng xóa'}
-                >
-                  <span className="preview-mode-indicator__toggle-label">
-                    {isRemovalEditing ? 'Xong' : 'Sửa'}
-                  </span>
-                </button>
-              ) : null}
-            </div>
-            <div className="preview-stage-meta" role="status" aria-live="polite">
-              <time dateTime={`PT${Math.max(0, currentTime).toFixed(2)}S`}>
-                {previewTimeLabel} / {previewDurationLabel}
-              </time>
-              <span className="preview-stage-meta__playback">{playing ? 'Đang phát' : 'Tạm dừng'}</span>
-              <span className="preview-stage-meta__view">{viewModeLabel}</span>
-            </div>
-          </>
-        ) : null}
         {video ? (
           video.playbackUrl ? (
             <div className="preview-canvas" style={canvasStyle}>
@@ -1322,6 +1222,9 @@ export function PreviewPanel({
                   preload="metadata"
                   playsInline
                   aria-label={`Video ${video.fileName}`}
+                  onClick={() => {
+                    if (!isRemovalEditing) onTogglePlay()
+                  }}
                   onLoadedMetadata={(event) => {
                     const player = event.currentTarget
                     if (player.videoWidth > 0 && player.videoHeight > 0) {
@@ -1443,12 +1346,9 @@ export function PreviewPanel({
                     </span>
                   </div>
                 ) : null}
-                <div className={`video-player-overlay ${playControlVisible ? 'is-visible' : ''}`}>
-                  <span className="video-player-name">{video.fileName}</span>
-                </div>
                 <button
                   type="button"
-                  className={`preview-play preview-play--real ${playing ? 'is-playing' : ''} ${playControlVisible ? 'is-visible' : ''}`}
+                  className={`preview-play preview-play--real ${playing ? 'is-playing' : ''} ${playControlVisible && !playing ? 'is-visible' : ''}`}
                   aria-label={playing ? 'Tạm dừng' : 'Phát video'}
                   onClick={onTogglePlay}
                 >
@@ -1490,21 +1390,96 @@ export function PreviewPanel({
                   {video.framesPerSecond ? ` · ${video.framesPerSecond.toFixed(2)} FPS` : ''}
                   {video.hasAudio === false ? ' · Không có audio' : ''}
                 </p>
-                <button type="button" className={`preview-play ${playing ? 'is-playing' : ''}`} aria-label={playing ? 'Tạm dừng' : 'Phát video'} onClick={onTogglePlay}>
-                  {playing ? <Pause size={22} fill="currentColor" /> : <Play size={24} fill="currentColor" />}
-                </button>
+                {vietnameseSubtitlesEnabled && subtitleText.trim() ? (
+                  <p className="video-mock__subtitle">{normalizeSubtitleText(subtitleText)}</p>
+                ) : null}
               </div>
             </div>
           )
         ) : (
           <button type="button" className="video-dropzone" onClick={onOpenVideo}>
-            <span className="video-dropzone__icon"><UploadCloud size={28} /></span>
+            <span className="video-dropzone__icon"><UploadCloud size={26} /></span>
             <strong>{dragging ? 'Thả video để nhập' : 'Nhấn hoặc kéo video vào đây'}</strong>
-            <span>Bắt đầu tạo phụ đề và giọng Việt</span>
             <small>MP4 · MKV · MOV · WEBM</small>
           </button>
         )}
       </div>
+
+      <footer className="preview-footer" aria-label="Điều khiển phát xem trước">
+        {video && previewDurationSeconds > 0 && onSeek ? (
+          <div
+            className="preview-footer__scrub"
+            role="slider"
+            tabIndex={0}
+            aria-label="Tua nhanh video"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(previewDurationSeconds)}
+            aria-valuenow={Math.round(currentTime)}
+            onPointerDown={(event) => {
+              event.currentTarget.setPointerCapture(event.pointerId)
+              handleScrubPointer(event)
+            }}
+            onPointerMove={(event) => {
+              if (event.buttons === 1) handleScrubPointer(event)
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'ArrowLeft') onSeek(Math.max(0, currentTime - 1))
+              if (event.key === 'ArrowRight') onSeek(Math.min(previewDurationSeconds, currentTime + 1))
+            }}
+          >
+            <span className="preview-footer__scrub-fill" style={{ width: `${previewProgressPercent}%` }} />
+          </div>
+        ) : null}
+
+        <div className="preview-footer__time" aria-live="off">
+          <strong>{previewTimeLabel}</strong>
+          <span>/</span>
+          <small>{previewDurationLabel}</small>
+        </div>
+
+        <div className="preview-footer__transport">
+          <IconButton
+            label="Câu phụ đề trước"
+            size="small"
+            className="preview-footer__step-btn"
+            disabled={!video || !canPreviousCue || !onPreviousCue}
+            onClick={onPreviousCue}
+          >
+            <SkipBack size={14} />
+          </IconButton>
+          <button
+            type="button"
+            className={`preview-transport-play ${playing ? 'is-playing' : ''}`}
+            aria-label={playing ? 'Tạm dừng' : 'Phát video'}
+            disabled={!video}
+            onClick={onTogglePlay}
+          >
+            {playing ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" />}
+          </button>
+          <IconButton
+            label="Câu phụ đề sau"
+            size="small"
+            className="preview-footer__step-btn"
+            disabled={!video || !canNextCue || !onNextCue}
+            onClick={onNextCue}
+          >
+            <SkipForward size={14} />
+          </IconButton>
+        </div>
+
+        <div className="preview-footer__meta">
+          {resolutionLabel ? <span className="preview-footer__badge">{resolutionLabel}</span> : null}
+          <IconButton
+            label={isFullscreen ? 'Thoát toàn màn hình' : 'Toàn màn hình'}
+            size="small"
+            className="preview-footer__fullscreen"
+            disabled={!video}
+            onClick={toggleFullscreen}
+          >
+            {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+          </IconButton>
+        </div>
+      </footer>
 
       {dragging ? (
         <div className="drop-overlay" aria-hidden="true">

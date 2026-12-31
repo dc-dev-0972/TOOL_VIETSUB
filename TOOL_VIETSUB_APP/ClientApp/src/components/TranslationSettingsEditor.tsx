@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { BookOpenText, Save, ServerCog, ShieldCheck, Users } from 'lucide-react'
+import { BookOpenText, Save, ShieldCheck, Users } from 'lucide-react'
 import type { TranslationSettingsInfo } from '../types'
 import { OptionPickerField, Toggle } from './Ui'
 
@@ -36,13 +36,11 @@ function defaultModel(
 export function TranslationSettingsEditor({
   settings,
   sourceLanguageCode,
-  subtitleCount,
+  subtitleCount: _subtitleCount,
   disabled = false,
   onSave,
 }: TranslationSettingsEditorProps) {
   const [draft, setDraft] = useState(settings)
-  const estimatedSceneSize = draft.provider === 'groq' ? 8 : 12
-  const estimatedApiCalls = Math.ceil(subtitleCount / estimatedSceneSize) * (draft.reviewEnabled ? 2 : 1)
 
   useEffect(() => {
     setDraft(settings)
@@ -75,41 +73,33 @@ export function TranslationSettingsEditor({
   return (
     <div className="translation-settings">
       <OptionPickerField
-        label="NHÀ CUNG CẤP"
+        label="Nhà cung cấp"
         value={draft.provider}
         disabled={disabled}
-        helper={draft.provider === 'local'
-          ? 'Chạy hoàn toàn trên máy, phù hợp chế độ riêng tư.'
-          : draft.provider === 'groq'
-            ? 'Dùng Groq Free Tier; chỉ văn bản phụ đề và ngữ cảnh được gửi đi.'
-            : 'Chỉ văn bản phụ đề và ngữ cảnh được gửi tới nhà cung cấp.'}
-        dialogDescription="Chọn nơi xử lý bản dịch. Chế độ Local giữ văn bản hoàn toàn trên máy."
         options={[
-          { value: 'local', label: 'Local', description: 'Chạy hoàn toàn trên máy, phù hợp chế độ riêng tư.', badge: 'RIÊNG TƯ' },
-          { value: 'openai', label: 'OpenAI', description: 'Dịch có ngữ cảnh qua Server quản lý.', badge: 'CLOUD' },
-          { value: 'gemini', label: 'Gemini', description: 'Phù hợp nội dung cần ngữ cảnh dài.', badge: 'CLOUD' },
-          { value: 'deepseek', label: 'DeepSeek', description: 'Tối ưu chi phí cho bản dịch cloud.', badge: 'CLOUD' },
-          { value: 'groq', label: 'Groq', description: 'Free Tier tốc độ cao cho bản dịch.', badge: 'FREE TIER' },
+          { value: 'local', label: 'Local', badge: 'RIÊNG TƯ' },
+          { value: 'openai', label: 'OpenAI', badge: 'CLOUD' },
+          { value: 'gemini', label: 'Gemini', badge: 'CLOUD' },
+          { value: 'deepseek', label: 'DeepSeek', badge: 'CLOUD' },
+          { value: 'groq', label: 'Groq', badge: 'FREE' },
         ]}
         onChange={(value) => chooseProvider(value as TranslationSettingsInfo['provider'])}
       />
 
       <OptionPickerField
-        label="CHẾ ĐỘ CHẤT LƯỢNG"
+        label="Chất lượng"
         value={draft.qualityMode}
         disabled={disabled || draft.provider === 'local'}
-        helper={draft.provider === 'local' ? 'Local dùng model cố định tối ưu riêng cho ngôn ngữ nguồn.' : undefined}
-        dialogDescription="Chọn mức cân bằng giữa tốc độ, chi phí và chất lượng dịch."
         options={[
-          { value: 'fast', label: 'Nhanh', description: 'Giảm chi phí và thời gian xử lý.', badge: 'CHI PHÍ THẤP' },
-          { value: 'balanced', label: 'Cân bằng', description: 'Lựa chọn phù hợp cho đa số video.', badge: 'KHUYẾN NGHỊ' },
-          { value: 'high', label: 'Chất lượng cao', description: 'Ưu tiên chất lượng và ngữ cảnh sâu.' },
+          { value: 'fast', label: 'Nhanh' },
+          { value: 'balanced', label: 'Cân bằng', badge: 'KHUYẾN NGHỊ' },
+          { value: 'high', label: 'Cao' },
         ]}
         onChange={(value) => chooseQuality(value as TranslationSettingsInfo['qualityMode'])}
       />
 
       <label className="field-group">
-        <span className="field-label">MODEL</span>
+        <span className="field-label">Model</span>
         <input
           className="translation-settings__input"
           value={draft.modelId}
@@ -118,108 +108,81 @@ export function TranslationSettingsEditor({
           spellCheck={false}
           onChange={(event) => update({ modelId: event.target.value })}
         />
-        <span className="field-helper">
-          {draft.provider === 'groq'
-            ? 'GPT-OSS dùng JSON Schema nghiêm ngặt; model Groq khác dùng JSON Object Mode.'
-            : 'Có thể thay model mà không cần đổi pipeline.'}
-        </span>
       </label>
-
-      {draft.provider !== 'local' ? (
-        <div className="translation-managed-key">
-          <span><ServerCog size={17} /></span>
-          <div>
-            <strong>API key do Server quản lý</strong>
-            <small>App gửi tác vụ tới TOOL_VIETSUB Server; Server tự gọi nhà cung cấp và trả kết quả đã chốt usage.</small>
-          </div>
-          <em><ShieldCheck size={12} /> Key không rời Server</em>
-        </div>
-      ) : null}
 
       <Toggle
         checked={draft.reviewEnabled}
         disabled={disabled || draft.provider === 'local'}
         label="Kiểm duyệt lượt hai"
-        description="Sửa sai nghĩa, xưng hô, thuật ngữ và câu quá dài."
-        icon={<BookOpenText size={16} />}
+        icon={<BookOpenText size={15} />}
         onChange={(reviewEnabled) => update({ reviewEnabled })}
       />
 
       <Toggle
         checked={draft.fallbackToLocal}
         disabled={disabled || draft.provider === 'local'}
-        label="Dự phòng bằng model local"
-        description="Tiếp tục khi cloud lỗi tạm thời; có thể cần tải model local."
-        icon={<ShieldCheck size={16} />}
+        label="Dự phòng Local"
+        icon={<ShieldCheck size={15} />}
         onChange={(fallbackToLocal) => update({ fallbackToLocal })}
       />
 
-      {draft.provider !== 'local' && subtitleCount > 0 ? (
-        <span className="field-helper">
-          Ước tính tối thiểu {estimatedApiCalls} lượt API cho {subtitleCount} cue; số thực tế phụ thuộc ranh giới cảnh.
-        </span>
-      ) : null}
-
       <label className="field-group">
-        <span className="field-label">BỐI CẢNH VIDEO</span>
+        <span className="field-label">Bối cảnh</span>
         <textarea
           className="translation-settings__textarea"
           value={draft.projectContext}
           disabled={disabled}
           maxLength={4000}
-          rows={3}
-          placeholder="Chủ đề, tóm tắt nội dung, thời đại, đối tượng người xem..."
+          rows={2}
+          placeholder="Chủ đề, bối cảnh..."
           onChange={(event) => update({ projectContext: event.target.value })}
         />
       </label>
 
       <label className="field-group">
-        <span className="field-label"><Users size={13} /> NHÂN VẬT VÀ XƯNG HÔ</span>
+        <span className="field-label"><Users size={12} /> Nhân vật &amp; xưng hô</span>
         <textarea
           className="translation-settings__textarea"
           value={draft.characterInstructions}
           disabled={disabled}
           maxLength={4000}
-          rows={3}
-          placeholder="speaker_1 là Minh; Minh gọi Lan là chị, xưng em..."
+          rows={2}
+          placeholder="speaker_1: Minh (gọi Lan là chị)..."
           onChange={(event) => update({ characterInstructions: event.target.value })}
         />
       </label>
 
       <label className="field-group">
-        <span className="field-label">PHONG CÁCH DỊCH</span>
+        <span className="field-label">Phong cách</span>
         <textarea
           className="translation-settings__textarea"
           value={draft.styleInstructions}
           disabled={disabled}
           maxLength={2000}
           rows={2}
-          placeholder="Tự nhiên, ngắn gọn, phù hợp hội thoại..."
+          placeholder="Tự nhiên, ngắn gọn..."
           onChange={(event) => update({ styleInstructions: event.target.value })}
         />
       </label>
 
       <label className="field-group">
-        <span className="field-label">GLOSSARY</span>
+        <span className="field-label">Thuật ngữ ({draft.translationMemoryCount})</span>
         <textarea
           className="translation-settings__textarea translation-settings__textarea--glossary"
           value={draft.glossaryText}
           disabled={disabled}
           maxLength={20000}
-          rows={4}
+          rows={3}
           spellCheck={false}
-          placeholder={'Xiaomi = Xiaomi | tên thương hiệu\nMaster = Sư phụ | cách xưng hô'}
+          placeholder={'Xiaomi = Xiaomi\nMaster = Sư phụ'}
           onChange={(event) => update({ glossaryText: event.target.value })}
         />
-        <span className="field-helper">
-          Mỗi dòng: từ gốc = tiếng Việt | ghi chú. Bộ nhớ dịch đã có {draft.translationMemoryCount} mục.
-        </span>
       </label>
 
       <div className="translation-settings__actions">
         <button type="button" onClick={save} disabled={disabled || !draft.modelId.trim()}>
-          <Save size={14} />
-          Lưu cấu hình
+          <Save size={13} />
+          Lưu
         </button>
       </div>
     </div>
